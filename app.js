@@ -553,7 +553,7 @@
     const pending = state.rows.some((r) => needsFetch(r, token));
     els.fetch.disabled = state.running || !pending;
     if (state.rows.some((r) => r.status === 'rate_limited' || r.status === 'stopped' || r.status === 'error')) els.fetch.textContent = 'Fetch remaining';
-    else if (state.rows.some((r) => r.status === 'done') && pending) els.fetch.textContent = 'Fetch exact languages';
+    else if (pending && state.rows.every((r) => !needsFetch(r, token) || r.status === 'done')) els.fetch.textContent = 'Fetch exact languages';
     else els.fetch.textContent = 'Fetch GitHub signals';
     els.stop.hidden = !state.running;
     els.exportBtn.disabled = state.running || !state.rows.some((r) => r.result);
