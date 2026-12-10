@@ -1,0 +1,577 @@
+(function () {
+  'use strict';
+
+  const L = window.TerritoryLib;
+  const API = 'https://api.github.com';
+  const LANGUAGE_CONCURRENCY = 8;
+  const $ = (id) => document.getElementById(id);
+
+  const els = {
+    file: $('csv-file'), text: $('csv-text'), sample: $('load-sample'), parse: $('parse-status'),
+    token: $('token'), rate: $('rate-status'), fetch: $('fetch'), stop: $('stop'), exportBtn: $('export'),
+    banner: $('banner'), summary: $('summary'), table: $('results'),
+  };
+
+  const state = {
+    rows: [],
+    sort: { key: null, dir: 'asc' },
+    running: false,
+    controller: null,
+    rate: {},
+    // Results keyed by lowercase org, kept in memory so re-runs and duplicate rows don't spend API calls.
+    cache: new Map(),
+  };
+
+  const STATUS = {
+    pending: { label: 'Not fetched', order: 5 },
+    queued: { label: 'Queued', order: 4 },
+    loading: { label: 'Fetching', order: 3 },
+    done: { label: 'Done', order: 0 },
+    not_found: { label: 'Not found', order: 1 },
+    rate_limited: { label: 'Rate limited', order: 2 },
+    error: { label: 'Error', order: 2 },
+    stopped: { label: 'Stopped', order: 4 },
+  };
+
+  // ---------- GitHub API ----------
+
+  class ApiError extends Error {
+    constructor(kind, message, extra) { super(message); this.kind = kind; Object.assign(this, extra); }
+  }
+
+  const sleep = (ms, signal) => new Promise((resolve, reject) => {
+    const t = setTimeout(resolve, ms);
+    if (signal) signal.addEventListener('abort', () => { clearTimeout(t); reject(new DOMException('Aborted', 'AbortError')); }, { once: true });
+  });
+
+  function trackRate(res) {
+    const resource = res.headers.get('x-ratelimit-resource');
+    const remaining = res.headers.get('x-ratelimit-remaining');
+    if (!resource || remaining === null) return;
+    state.rate[resource] = {
+      remaining: Number(remaining),
+      limit: Number(res.headers.get('x-ratelimit-limit')),
+      reset: Number(res.headers.get('x-ratelimit-reset')),
+    };
+    renderRate();
+  }
+
+  async function request(url, token, signal) {
+    const headers = { Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' };
+    if (token) headers.Authorization = `Bearer ${token}`;
+    for (let attempt = 0; ; attempt++) {
+      let res;
+      try {
+        res = await fetch(url, { headers, signal, cache: 'no-store' });
+      } catch (e) {
+        if (e.name === 'AbortError') throw e;
+        throw new ApiError('network', 'Could not reach api.github.com. Check your connection or any blocking extension.');
+      }
+      trackRate(res);
+      if (res.ok) return { data: await res.json(), link: res.headers.get('link') };
+
+      const body = await res.json().catch(() => ({}));
+      const msg = body.message || res.statusText;
+      if (res.status === 404) throw new ApiError('not_found', 'Not found');
+      if (res.status === 401) throw new ApiError('auth', 'GitHub rejected the token (401 Bad credentials). Fix it or clear the token field to run unauthenticated.');
+      if (res.status === 403 || res.status === 429) {
+        const resource = res.headers.get('x-ratelimit-resource') || 'core';
+        const retryAfter = Number(res.headers.get('retry-after')) || 0;
+        if (res.headers.get('x-ratelimit-remaining') === '0') {
+          throw new ApiError('rate_limit', msg, { resource, reset: Number(res.headers.get('x-ratelimit-reset')) });
+        }
+        // Secondary (abuse) limits send Retry-After; short waits are worth absorbing.
+        if (retryAfter && retryAfter <= 60 && attempt < 2) { await sleep(retryAfter * 1000 + 250, signal); continue; }
+        if (/rate limit/i.test(msg)) {
+          throw new ApiError('rate_limit', msg, { resource, reset: Math.floor(Date.now() / 1000) + (retryAfter || 60) });
+        }
+      }
+      if (res.status >= 500 && attempt < 2) { await sleep(1000 * (attempt + 1), signal); continue; }
+      throw new ApiError('http', `GitHub returned ${res.status}: ${msg}`, { status: res.status });
+    }
+  }
+
+  async function pool(items, size, fn) {
+    let i = 0;
+    const workers = Array.from({ length: Math.min(size, items.length) }, async () => {
+      while (i < items.length) { const item = items[i++]; await fn(item); }
+    });
+    await Promise.all(workers);
+  }
+
+  async function countOpenIssues(profile, token, signal, progress) {
+    const qualifier = profile.type === 'Organization' ? 'org' : 'user';
+    const url = `${API}/search/issues?q=${encodeURIComponent(`${qualifier}:${profile.login} is:issue is:open`)}&per_page=1`;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        return (await request(url, token, signal)).data.total_count;
+      } catch (e) {
+        // The search limit (10/min unauthenticated, 30/min with a token) resets every minute, so wait it out.
+        const waitMs = e.kind === 'rate_limit' && e.resource === 'search' ? e.reset * 1000 - Date.now() + 1000 : -1;
+        if (waitMs < 0 || waitMs > 65000) throw e;
+        progress(`Waiting ${Math.ceil(waitMs / 1000)}s for the search rate limit`);
+        await sleep(waitMs, signal);
+      }
+    }
+    throw new ApiError('rate_limit', 'Search rate limit', { resource: 'search' });
+  }
+
+  async function fetchSignals(org, token, signal, progress) {
+    progress('Looking up account');
+    let profile;
+    try {
+      profile = (await request(`${API}/users/${encodeURIComponent(org)}`, token, signal)).data;
+    } catch (e) {
+      if (e.kind === 'not_found') throw new ApiError('not_found', `No GitHub org or user named "${org}"`);
+      throw e;
+    }
+
+    const base = profile.type === 'Organization'
+      ? `${API}/orgs/${encodeURIComponent(profile.login)}/repos?type=public&per_page=100`
+      : `${API}/users/${encodeURIComponent(profile.login)}/repos?type=owner&per_page=100`;
+    const totalPages = Math.max(1, Math.ceil(profile.public_repos / 100));
+    const repos = [];
+    let url = base;
+    for (let page = 1; url; page++) {
+      progress(`Listing repos, page ${page} of ${totalPages}`);
+      const r = await request(url, token, signal);
+      repos.push(...r.data);
+      url = L.nextPageUrl(r.link);
+    }
+
+    const summary = L.summarizeRepos(repos, Date.now(), L.ACTIVE_WINDOW_DAYS);
+
+    let languages;
+    let languagesExact = false;
+    let languageSkipped = 0;
+    const langRepos = L.languageRepos(repos);
+    if (token) {
+      const totals = {};
+      let done = 0;
+      await pool(langRepos, LANGUAGE_CONCURRENCY, async (repo) => {
+        try {
+          L.addLanguageBytes(totals, (await request(`${API}/repos/${repo.full_name}/languages`, token, signal)).data);
+        } catch (e) {
+          if (e.kind === 'rate_limit' || e.kind === 'auth' || e.name === 'AbortError') throw e;
+          languageSkipped++;
+        }
+        done++;
+        if (done % 5 === 0 || done === langRepos.length) progress(`Reading languages, ${done} of ${langRepos.length} repos`);
+      });
+      languages = L.topLanguages(totals, 5);
+      languagesExact = true;
+    } else {
+      languages = L.topLanguages(L.approxLanguageBytes(repos), 5);
+    }
+
+    progress('Counting open issues');
+    let openIssues;
+    let openIssuesIncludePrs = false;
+    try {
+      openIssues = await countOpenIssues(profile, token, signal, progress);
+    } catch (e) {
+      if (e.kind === 'auth' || e.name === 'AbortError') throw e;
+      openIssues = summary.openIssuesAndPrs;
+      openIssuesIncludePrs = true;
+    }
+
+    return {
+      login: profile.login,
+      type: profile.type,
+      publicRepos: profile.public_repos,
+      activeRepos: summary.activeRepos,
+      stars: summary.stars,
+      openIssues,
+      openIssuesIncludePrs,
+      languages,
+      languagesExact,
+      languageRepoCount: langRepos.length,
+      languageSkipped,
+      fetchedAt: new Date(),
+    };
+  }
+
+  // ---------- Running ----------
+
+  function resetTime(epochSec) {
+    return new Date(epochSec * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  }
+
+  function showBanner(html, isError) {
+    els.banner.hidden = false;
+    els.banner.className = `banner${isError ? ' error' : ''}`;
+    els.banner.textContent = '';
+    els.banner.append(...html);
+  }
+
+  function hideBanner() { els.banner.hidden = true; els.banner.textContent = ''; }
+
+  async function run() {
+    const token = els.token.value.trim();
+    const targets = state.rows.filter((r) => r.status !== 'done' && r.status !== 'not_found');
+    if (!targets.length) return;
+
+    state.running = true;
+    state.controller = new AbortController();
+    const { signal } = state.controller;
+    hideBanner();
+    targets.forEach((r) => { r.status = 'queued'; r.message = ''; });
+    updateControls();
+    scheduleRender();
+
+    let halt = null;
+    const inflight = new Map();
+    const queue = targets.slice();
+
+    async function processRow(row) {
+      const key = row.input.github_org.toLowerCase();
+      row.status = 'loading';
+      scheduleRender();
+      try {
+        if (!state.cache.has(key)) {
+          if (!inflight.has(key)) {
+            inflight.set(key, fetchSignals(row.input.github_org, token, signal, (msg) => {
+              state.rows.filter((r) => r.input.github_org.toLowerCase() === key && r.status === 'loading').forEach((r) => { r.message = msg; });
+              scheduleRender();
+            }));
+          }
+          state.cache.set(key, await inflight.get(key));
+        }
+        row.result = state.cache.get(key);
+        row.status = 'done';
+        row.message = '';
+      } catch (e) {
+        if (e.name === 'AbortError') { row.status = 'stopped'; row.message = ''; }
+        else if (e.kind === 'not_found') { row.status = 'not_found'; row.message = e.message; }
+        else if (e.kind === 'rate_limit') {
+          row.status = 'rate_limited';
+          row.message = e.reset ? `Resets at ${resetTime(e.reset)}` : '';
+          if (!halt) halt = e;
+        } else if (e.kind === 'auth') {
+          row.status = 'error'; row.message = 'Token rejected';
+          if (!halt) halt = e;
+        } else { row.status = 'error'; row.message = e.message; }
+        if (halt && !signal.aborted) state.controller.abort();
+      } finally {
+        scheduleRender();
+      }
+    }
+
+    const workerCount = token ? 3 : 2;
+    await Promise.all(Array.from({ length: workerCount }, async () => {
+      while (queue.length && !signal.aborted) await processRow(queue.shift());
+    }));
+
+    queue.forEach((r) => {
+      if (halt && halt.kind === 'rate_limit') { r.status = 'rate_limited'; r.message = halt.reset ? `Resets at ${resetTime(halt.reset)}` : ''; }
+      else { r.status = 'stopped'; r.message = ''; }
+    });
+    state.rows.forEach((r) => {
+      if (r.status === 'stopped' && halt && halt.kind === 'rate_limit') { r.status = 'rate_limited'; r.message = halt.reset ? `Resets at ${resetTime(halt.reset)}` : ''; }
+    });
+
+    if (halt && halt.kind === 'rate_limit') {
+      const when = halt.reset ? `It resets at ${resetTime(halt.reset)}.` : 'Try again in a few minutes.';
+      const left = state.rows.filter((r) => r.status === 'rate_limited').length;
+      showBanner([
+        document.createTextNode(`GitHub's ${halt.resource === 'search' ? 'search' : 'API'} rate limit was reached with ${left} compan${left === 1 ? 'y' : 'ies'} left. ${when} `),
+        document.createTextNode(token
+          ? 'Finished rows are kept; click "Fetch remaining" after the reset to continue.'
+          : 'Finished rows are kept. Add a personal access token above (5,000 requests per hour) and click "Fetch remaining" to continue.'),
+      ]);
+    } else if (halt && halt.kind === 'auth') {
+      showBanner([document.createTextNode(halt.message)], true);
+    }
+
+    state.running = false;
+    state.controller = null;
+    updateControls();
+    scheduleRender();
+  }
+
+  // ---------- Input ----------
+
+  function setRowsFromText(text) {
+    const parsed = L.parseCompanies(text);
+    els.parse.textContent = '';
+    if (!text.trim()) { state.rows = []; updateControls(); scheduleRender(); return; }
+    if (parsed.errors.length) {
+      const p = document.createElement('div');
+      p.className = 'err';
+      p.textContent = parsed.errors.join(' ');
+      els.parse.append(p);
+      state.rows = [];
+    } else {
+      const p = document.createElement('div');
+      const n = parsed.companies.length;
+      p.textContent = `${n} compan${n === 1 ? 'y' : 'ies'} loaded${parsed.warnings.length ? `, ${parsed.warnings.length} warning${parsed.warnings.length === 1 ? '' : 's'}:` : '.'}`;
+      els.parse.append(p);
+      state.rows = parsed.companies.map((input, id) => {
+        const cached = state.cache.get(input.github_org.toLowerCase());
+        return { id, input, status: cached ? 'done' : 'pending', message: '', result: cached || null };
+      });
+    }
+    if (parsed.warnings.length) {
+      const ul = document.createElement('ul');
+      parsed.warnings.forEach((w) => { const li = document.createElement('li'); li.textContent = w; ul.append(li); });
+      els.parse.append(ul);
+    }
+    hideBanner();
+    updateControls();
+    scheduleRender();
+  }
+
+  let parseTimer = null;
+  els.text.addEventListener('input', () => {
+    clearTimeout(parseTimer);
+    parseTimer = setTimeout(() => setRowsFromText(els.text.value), 300);
+  });
+
+  els.file.addEventListener('change', async () => {
+    const f = els.file.files && els.file.files[0];
+    if (!f) return;
+    els.text.value = await f.text();
+    setRowsFromText(els.text.value);
+  });
+
+  els.sample.addEventListener('click', async () => {
+    try {
+      const res = await fetch('sample-companies.csv', { cache: 'no-store' });
+      if (!res.ok) throw new Error(res.statusText);
+      els.text.value = await res.text();
+      setRowsFromText(els.text.value);
+    } catch (e) {
+      els.parse.textContent = 'Could not load sample-companies.csv. Serve this folder over HTTP (see README) instead of opening index.html directly.';
+    }
+  });
+
+  let tokenTimer = null;
+  els.token.addEventListener('input', () => {
+    clearTimeout(tokenTimer);
+    tokenTimer = setTimeout(refreshRateLimit, 600);
+  });
+
+  async function refreshRateLimit() {
+    const token = els.token.value.trim();
+    try {
+      const { data } = await request(`${API}/rate_limit`, token);
+      state.rate = {
+        core: data.resources.core,
+        search: data.resources.search,
+      };
+      state.rateError = '';
+    } catch (e) {
+      state.rateError = e.kind === 'auth' ? 'Token rejected by GitHub (401). Check it or clear the field.' : '';
+    }
+    renderRate();
+  }
+
+  els.fetch.addEventListener('click', run);
+  els.stop.addEventListener('click', () => { if (state.controller) state.controller.abort(); });
+  els.exportBtn.addEventListener('click', exportCSV);
+
+  // ---------- Rendering ----------
+
+  const num = (v) => (v === null || v === undefined ? '' : Number(v).toLocaleString());
+  const r = (row) => row.result || {};
+
+  const COLUMNS = [
+    { key: 'company', label: 'Company', value: (row) => row.input.company, cell: (row) => text(row.input.company) },
+    {
+      key: 'github_org', label: 'GitHub org', cls: 'org', value: (row) => row.input.github_org,
+      cell: (row) => {
+        const a = document.createElement('a');
+        a.href = `https://github.com/${encodeURIComponent(r(row).login || row.input.github_org)}`;
+        a.target = '_blank'; a.rel = 'noopener noreferrer';
+        a.textContent = r(row).login || row.input.github_org;
+        return a;
+      },
+    },
+    { key: 'eng_headcount', label: 'Eng headcount', num: true, value: (row) => row.input.eng_headcount, cell: (row) => text(num(row.input.eng_headcount)) },
+    { key: 'hiring_engineers', label: 'Hiring eng', value: (row) => row.input.hiring_engineers, cell: (row) => text(row.input.hiring_engineers) },
+    { key: 'recent_funding', label: 'Recent funding', value: (row) => row.input.recent_funding, cell: (row) => text(row.input.recent_funding) },
+    { key: 'publicRepos', label: 'Public repos', num: true, value: (row) => r(row).publicRepos, cell: (row) => text(num(r(row).publicRepos)) },
+    { key: 'activeRepos', label: 'Active repos (90d)', num: true, value: (row) => r(row).activeRepos, cell: (row) => text(num(r(row).activeRepos)) },
+    {
+      key: 'openIssues', label: 'Open issues', num: true, value: (row) => r(row).openIssues,
+      cell: (row) => {
+        if (!row.result) return text('');
+        if (!r(row).openIssuesIncludePrs) return text(num(r(row).openIssues));
+        return approx(`${num(r(row).openIssues)}*`, 'Search API unavailable, so this is the repos\' open_issues_count, which includes open pull requests.');
+      },
+    },
+    { key: 'stars', label: 'Stars', num: true, value: (row) => r(row).stars, cell: (row) => text(num(r(row).stars)) },
+    {
+      key: 'languages', label: 'Top languages', cls: 'langs',
+      value: (row) => (r(row).languages && r(row).languages[0] ? r(row).languages[0].name : null),
+      cell: (row) => {
+        const res = r(row);
+        if (!res.languages) return text('');
+        if (!res.languages.length) return muted('None detected');
+        const label = L.formatLanguages(res.languages);
+        if (res.languagesExact) {
+          const skipped = res.languageSkipped ? ` (${res.languageSkipped} repos could not be read)` : '';
+          const span = text(label);
+          span.title = `Exact bytes across ${res.languageRepoCount} non-fork repos${skipped}.`;
+          return span;
+        }
+        return approx(`≈ ${label}`, `Estimated from each non-fork repo's primary language weighted by repo size (${res.languageRepoCount} repos). Add a token for exact byte counts.`);
+      },
+    },
+    {
+      key: 'status', label: 'Status', value: (row) => STATUS[row.status].order,
+      cell: (row) => {
+        const s = document.createElement('span');
+        s.className = `status ${row.status}`;
+        const wrap = document.createElement('span');
+        wrap.textContent = STATUS[row.status].label;
+        if (row.message) { const sm = document.createElement('small'); sm.textContent = row.message; wrap.append(sm); }
+        s.append(wrap);
+        return s;
+      },
+    },
+    { key: 'notes', label: 'Notes', cls: 'notes', value: (row) => row.input.notes, cell: (row) => text(row.input.notes) },
+  ];
+
+  function text(v) { const s = document.createElement('span'); s.textContent = v === null || v === undefined ? '' : String(v); return s; }
+  function muted(v) { const s = text(v); s.className = 'muted'; return s; }
+  function approx(v, title) { const s = text(v); s.className = 'approx'; s.title = title; return s; }
+
+  function renderHead() {
+    const tr = els.table.tHead.rows[0];
+    tr.textContent = '';
+    COLUMNS.forEach((c) => {
+      const th = document.createElement('th');
+      th.scope = 'col';
+      if (c.num) th.className = 'num';
+      const active = state.sort.key === c.key;
+      th.setAttribute('aria-sort', active ? (state.sort.dir === 'asc' ? 'ascending' : 'descending') : 'none');
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.append(document.createTextNode(c.label));
+      const arrow = document.createElement('span');
+      arrow.className = 'arrow';
+      arrow.setAttribute('aria-hidden', 'true');
+      arrow.textContent = active ? (state.sort.dir === 'asc' ? '▲' : '▼') : '';
+      b.append(arrow);
+      b.addEventListener('click', () => {
+        if (state.sort.key === c.key) state.sort.dir = state.sort.dir === 'asc' ? 'desc' : 'asc';
+        else { state.sort.key = c.key; state.sort.dir = c.num ? 'desc' : 'asc'; }
+        render();
+      });
+      th.append(b);
+      tr.append(th);
+    });
+  }
+
+  function sortedRows() {
+    const col = COLUMNS.find((c) => c.key === state.sort.key);
+    if (!col) return state.rows;
+    return state.rows.slice().sort((a, b) => L.compareValues(col.value(a), col.value(b), state.sort.dir) || a.id - b.id);
+  }
+
+  function render() {
+    renderHead();
+    const tbody = els.table.tBodies[0];
+    tbody.textContent = '';
+    if (!state.rows.length) {
+      const tr = document.createElement('tr');
+      const td = document.createElement('td');
+      td.colSpan = COLUMNS.length;
+      td.className = 'empty-row';
+      td.textContent = 'Load a CSV above to get started.';
+      tr.append(td);
+      tbody.append(tr);
+    }
+    for (const row of sortedRows()) {
+      const tr = document.createElement('tr');
+      COLUMNS.forEach((c) => {
+        const td = document.createElement('td');
+        if (c.num) td.className = 'num';
+        else if (c.cls) td.className = c.cls;
+        td.append(c.cell(row));
+        tr.append(td);
+      });
+      tbody.append(tr);
+    }
+    renderSummary();
+  }
+
+  let renderQueued = false;
+  function scheduleRender() {
+    if (renderQueued) return;
+    renderQueued = true;
+    requestAnimationFrame(() => { renderQueued = false; render(); });
+  }
+
+  function renderSummary() {
+    if (!state.rows.length) { els.summary.textContent = ''; return; }
+    const counts = {};
+    state.rows.forEach((row) => { counts[row.status] = (counts[row.status] || 0) + 1; });
+    els.summary.textContent = Object.keys(STATUS)
+      .filter((k) => counts[k])
+      .map((k) => `${counts[k]} ${STATUS[k].label.toLowerCase()}`)
+      .join(' · ');
+  }
+
+  function renderRate() {
+    els.rate.textContent = '';
+    if (state.rateError) {
+      const s = document.createElement('span');
+      s.className = 'bad';
+      s.textContent = state.rateError;
+      els.rate.append(s);
+      return;
+    }
+    const parts = [];
+    const fmt = (name, x) => {
+      if (!x) return;
+      const s = document.createElement('span');
+      s.textContent = `${name}: ${x.remaining.toLocaleString()} of ${x.limit.toLocaleString()} requests left, resets ${resetTime(x.reset)}`;
+      if (x.remaining === 0) s.className = 'bad';
+      parts.push(s);
+    };
+    fmt('Core API', state.rate.core);
+    fmt('Search', state.rate.search);
+    parts.forEach((p, i) => { if (i) els.rate.append(document.createTextNode(' · ')); els.rate.append(p); });
+  }
+
+  function updateControls() {
+    const pending = state.rows.some((r) => r.status !== 'done' && r.status !== 'not_found');
+    els.fetch.disabled = state.running || !pending;
+    els.fetch.textContent = state.rows.some((r) => r.status === 'rate_limited' || r.status === 'stopped' || r.status === 'error')
+      ? 'Fetch remaining' : 'Fetch GitHub signals';
+    els.stop.hidden = !state.running;
+    els.exportBtn.disabled = state.running || !state.rows.some((r) => r.result);
+    els.sample.disabled = state.running;
+    els.file.disabled = state.running;
+    els.text.readOnly = state.running;
+  }
+
+  function exportCSV() {
+    const header = ['company', 'github_org', 'eng_headcount', 'hiring_engineers', 'recent_funding', 'public_repos',
+      'active_repos_90d', 'open_issues', 'open_issues_include_prs', 'stars', 'top_languages', 'languages_method', 'status', 'notes'];
+    const lines = [header].concat(sortedRows().map((row) => {
+      const res = r(row);
+      return [
+        row.input.company, row.input.github_org, row.input.eng_headcount, row.input.hiring_engineers, row.input.recent_funding,
+        res.publicRepos, res.activeRepos, res.openIssues, row.result ? (res.openIssuesIncludePrs ? 'Y' : 'N') : '',
+        res.stars, res.languages ? L.formatLanguages(res.languages) : '',
+        row.result ? (res.languagesExact ? 'exact_bytes' : 'estimated_by_repo_size') : '',
+        STATUS[row.status].label, row.input.notes,
+      ];
+    }));
+    const blob = new Blob([L.toCSV(lines)], { type: 'text/csv' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `territory-github-signals-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+
+  render();
+  updateControls();
+  refreshRateLimit();
+})();
