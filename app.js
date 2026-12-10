@@ -411,10 +411,13 @@
         b.setAttribute('aria-expanded', String(open));
         b.setAttribute('aria-label', `Why this score: ${row.input.company}`);
         b.title = 'Why this score';
+        b.dataset.rowId = String(row.id);
         b.textContent = open ? '▾' : '▸';
         b.addEventListener('click', () => {
           if (state.expanded.has(row.id)) state.expanded.delete(row.id); else state.expanded.add(row.id);
           render();
+          const next = els.table.querySelector(`.disclosure[data-row-id="${row.id}"]`);
+          if (next) next.focus();
         });
         return b;
       },
