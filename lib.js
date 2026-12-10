@@ -12,19 +12,27 @@
 
   // RFC 4180 CSV: quoted fields, escaped quotes (""), commas and newlines inside quotes.
   function parseCSV(text) {
+    return parseCSVDetailed(text).rows;
+  }
+
+  // Also reports the line of a quote that is never closed, which would otherwise swallow the rest of the file.
+  function parseCSVDetailed(text) {
     const rows = [];
+    let line = 1;
+    let quoteLine = 0;
     let row = [];
     let field = '';
     let inQuotes = false;
     const src = String(text || '').replace(/^\uFEFF/, '');
     for (let i = 0; i < src.length; i++) {
       const c = src[i];
+      if (c === '\n') line++;
       if (inQuotes) {
         if (c === '"') {
           if (src[i + 1] === '"') { field += '"'; i++; }
           else inQuotes = false;
         } else field += c;
-      } else if (c === '"') inQuotes = true;
+      } else if (c === '"') { inQuotes = true; quoteLine = line; }
       else if (c === ',') { row.push(field); field = ''; }
       else if (c === '\n' || c === '\r') {
         if (c === '\r' && src[i + 1] === '\n') i++;
@@ -32,7 +40,10 @@
       } else field += c;
     }
     if (field !== '' || row.length) { row.push(field); rows.push(row); }
-    return rows.filter((r) => r.some((v) => v.trim() !== ''));
+    return {
+      rows: rows.filter((r) => r.some((v) => v.trim() !== '')),
+      unclosedQuoteLine: inQuotes ? quoteLine : 0,
+    };
   }
 
   function normalizeOrg(value) {
@@ -59,7 +70,11 @@
   // Returns { companies, errors, warnings }. Errors stop the import; warnings skip or blank a value.
   function parseCompanies(text) {
     const result = { companies: [], errors: [], warnings: [] };
-    const rows = parseCSV(text);
+    const { rows, unclosedQuoteLine } = parseCSVDetailed(text);
+    if (unclosedQuoteLine) {
+      result.errors.push(`Line ${unclosedQuoteLine} opens a quoted field that is never closed. Add the closing " so the rows after it are not merged into that field.`);
+      return result;
+    }
     if (!rows.length) { result.errors.push('No rows found. Paste CSV text or upload a .csv file.'); return result; }
     const header = rows[0].map((h) => h.trim().toLowerCase().replace(/\s+/g, '_'));
     const missing = REQUIRED_COLUMNS.filter((c) => !header.includes(c));

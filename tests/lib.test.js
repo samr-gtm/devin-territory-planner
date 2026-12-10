@@ -38,6 +38,12 @@ test('parseCompanies normalizes values and reports bad rows', () => {
   assert.strictEqual(warnings.length, 4);
 });
 
+test('parseCompanies rejects an unclosed quote instead of swallowing rows', () => {
+  const { companies, errors } = L.parseCompanies('company,github_org,notes\nA,a,"open note\nB,b,fine\nC,c,ok');
+  assert.strictEqual(companies.length, 0);
+  assert.match(errors[0], /^Line 2 opens a quoted field/);
+});
+
 test('parseCompanies requires company and github_org columns', () => {
   const { errors } = L.parseCompanies('name,org\nA,b');
   assert.match(errors[0], /company, github_org/);
