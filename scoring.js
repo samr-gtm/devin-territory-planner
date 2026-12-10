@@ -29,7 +29,7 @@ const SCORING_CONFIG = {
       // Python repos last pushed before Python 2's end of life: likely Python 2 code.
       python2Era: { points: 0.5, fullAtRepos: 5, pushedBefore: '2020-01-01' },
       // AngularJS (1.x) is JavaScript to GitHub, so match repo names, descriptions and topics.
-      angularJs: { points: 0.5, fullAtRepos: 3, pattern: 'angularjs|angular\\.js|angular-1|angular1' },
+      angularJs: { points: 0.5, fullAtRepos: 3, pattern: 'angularjs|angular\\.js|angular[-_]?1(?!\\d)' },
       // Big repos whose main language has a weight above.
       largeLegacyRepos: { points: 1, fullAtRepos: 3, minSizeMB: 100 },
     },

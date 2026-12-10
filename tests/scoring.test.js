@@ -71,3 +71,10 @@ test('custom config changes the result', () => {
   const s = S.scoreAccount(input({ hiring_engineers: 'Y' }), result({ publicRepos: 10 }), cfg);
   assert.strictEqual(s.tier, 1);
 });
+
+test('AngularJS matching skips modern Angular versions', () => {
+  const ng = (names) => S.scoreAccount(input({}), result({ publicRepos: 10, repoFacts: names.map((name) => ({ name, language: 'TypeScript', size: 1 })) }))
+    .reasons.find((r) => /AngularJS/.test(r.detail));
+  assert.strictEqual(ng(['angular-17-components', 'angular16-app', 'angular-12']), undefined);
+  assert.match(ng(['angular-1.5-admin', 'legacy-angularjs', 'angular1-shell']).detail, /^3 AngularJS repos/);
+});
