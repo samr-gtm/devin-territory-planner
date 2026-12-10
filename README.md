@@ -2,6 +2,8 @@
 
 A static web app for territory planning: upload a list of companies and their GitHub orgs, and it pulls public engineering signals for each one from the GitHub REST API into a sortable table.
 
+**Live:** https://samr-gtm.github.io/devin-territory-planner/
+
 Plain HTML, CSS and JavaScript. No build step, no backend, no dependencies.
 
 ## What it shows
@@ -23,6 +25,42 @@ One row per company with your input columns plus:
 
 - **With a token**, the app calls `/repos/{owner}/{repo}/languages` for every non-fork repo and sums the bytes (exact).
 - **Without a token**, that would cost one request per repo, which the 60 requests/hour unauthenticated limit can't cover. Instead the app estimates using each repo's primary language weighted by repo size. Estimated values are shown in grey with a `≈` prefix. Adding a token afterwards enables **Fetch exact languages**, which refetches those rows.
+
+## Scoring
+
+Once an account's GitHub signals load, it gets two scores, a tier and a recommended play. The table is sorted by tier, then by Fit + Timing. Click ▸ on a row to see every signal and the points it added.
+
+All weights and thresholds are in the `SCORING_CONFIG` object at the top of [`scoring.js`](scoring.js). Edit it and reload the page.
+
+**Fit (0–10): do they look like a Devin buyer?**
+
+| Signal | Max points | How it scores |
+|---|---|---|
+| Engineering scale | 4 | Public repos (2) and `eng_headcount` (2), log-scaled, full at 500 repos / 2,000 engineers. If headcount is blank, repos carry all 4 points |
+| Legacy and migration | 4 | Share of code in weighted legacy languages (Java, COBOL, PHP, Perl, VB, Fortran, …), full at 40% (2.5). Python repos last pushed before 2020, as a proxy for Python 2 (0.5). AngularJS repos matched by name, description or topic (0.5). Repos over 100 MB in a legacy language (1). Capped at 4 |
+| Tech debt | 2 | Open issues per public repo, full at 15 |
+
+**Timing (0–10): is there a reason to reach out now?**
+
+| Signal | Max points |
+|---|---|
+| `hiring_engineers` = Y | 4 |
+| `recent_funding` = Y | 3 |
+| Recent activity: repos pushed in the last 90 days (full at 100) and the share of repos active (full at 50%) | 3 |
+
+**Tier:** Tier 1 = Fit ≥ 7 and Timing ≥ 6. Tier 2 = Fit ≥ 7 or Timing ≥ 6. Tier 3 = everything else.
+
+**Play:** each signal group gets a strength (its points as a share of its maximum), and the strongest group picks the play. Ties go in the order below. If no group reaches 40%, the play is Nurture.
+
+| Play | Driven by | Pitch angle |
+|---|---|---|
+| Migration play | Legacy and migration | e.g. "Java-heavy, high issue backlog → lead with Devin for version upgrades and migrations." |
+| Capacity play | Hiring + funding | "hiring engineers + recent funding → lead with Devin as added engineering capacity." |
+| Tech debt play | Tech debt | "high open issues (12 per repo) → lead with backlog burn-down." |
+| Velocity play | Recent activity | "184 repos pushed in 90 days → lead with Devin to keep many active codebases moving." |
+| Nurture | Nothing strong | "no strong signal yet → monitor; revisit when hiring or funding changes." |
+
+Without a token, the legacy language share uses estimated languages. Add a token to score on exact bytes. Hiring and funding come only from your CSV, so leaving them blank caps Timing at 3, and no account can reach Tier 1.
 
 ## Input
 
@@ -47,7 +85,7 @@ Rows without a `github_org` are skipped, and invalid values are blanked; each on
 2. Optionally paste a GitHub personal access token (see below).
 3. Click **Fetch GitHub signals**. Rows fill in as each org finishes.
 4. Click any column header to sort; click again to reverse. Empty values always sort last.
-5. **Export CSV** downloads the table as shown, including how languages were computed.
+5. The summary bar at the top counts Tier 1, 2 and 3 accounts. **Export to CSV** downloads the scored accounts, Tier 1 first and then by Fit + Timing. Each row includes the raw signals, how languages were computed, and the points behind both scores.
 
 ### Token and rate limits
 
@@ -74,15 +112,15 @@ python3 -m http.server 8080
 
 ## Deploy to GitHub Pages
 
-1. In the repo, go to **Settings → Pages**.
-2. Under **Build and deployment**, set **Source** to **Deploy from a branch**, pick `main` and `/ (root)`, and save.
-3. The site is published at `https://<owner>.github.io/devin-territory-planner/` within a minute or two.
+Every push to `main` runs the unit tests and then publishes the app to https://samr-gtm.github.io/devin-territory-planner/ through [`.github/workflows/pages.yml`](.github/workflows/pages.yml). Pull requests run only the tests.
 
-`.nojekyll` is included so Pages serves the files as-is.
+One-time setup by a repo admin: go to **Settings → Pages**, set **Source** to **GitHub Actions**, then merge to `main` or run the workflow from the **Actions** tab.
+
+To host a fork, do the same in the fork. The URL becomes `https://<owner>.github.io/<repo>/`.
 
 ## Tests
 
-The CSV parsing and aggregation logic in `lib.js` has unit tests using Node's built-in test runner (Node 18+):
+The CSV parsing and aggregation logic in `lib.js` and the scoring model in `scoring.js` have unit tests using Node's built-in test runner (Node 18+):
 
 ```sh
 node --test
@@ -97,4 +135,6 @@ node --test
 | `lib.js` | Pure helpers (CSV parsing, aggregation, sorting), shared by the app and the tests |
 | `app.js` | GitHub API calls, rate-limit handling, rendering |
 | `sample-companies.csv` | Sample input |
+| `scoring.js` | `SCORING_CONFIG` weights plus Fit, Timing, tier and play rules |
 | `tests/lib.test.js` | Unit tests for `lib.js` |
+| `tests/scoring.test.js` | Unit tests for `scoring.js` |
