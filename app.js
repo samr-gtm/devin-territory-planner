@@ -556,9 +556,11 @@
     tr.className = 'why-row';
     const td = document.createElement('td');
     td.colSpan = COLUMNS.length;
+    const inner = document.createElement('div');
+    inner.className = 'why-inner';
     const head = document.createElement('p');
     head.textContent = `Tier ${row.score.tier}: ${row.score.tierReason}. ${row.score.play}: ${row.score.pitch}`;
-    td.append(head);
+    inner.append(head);
     const grid = document.createElement('div');
     grid.className = 'why-grid';
     ['Fit', 'Timing'].forEach((kind) => {
@@ -578,7 +580,8 @@
       box.append(h, ul);
       grid.append(box);
     });
-    td.append(grid);
+    inner.append(grid);
+    td.append(inner);
     tr.append(td);
     return tr;
   }
