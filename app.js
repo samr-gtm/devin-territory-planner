@@ -104,7 +104,8 @@
     const url = `${API}/search/issues?q=${encodeURIComponent(`${qualifier}:${profile.login} is:issue is:open is:public`)}&per_page=1`;
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
-        return (await request(url, token, signal)).data.total_count;
+        const { data } = await request(url, token, signal);
+        return { count: data.total_count, incomplete: Boolean(data.incomplete_results) };
       } catch (e) {
         // The search limit (10/min unauthenticated, 30/min with a token) resets every minute, so wait it out.
         const waitMs = e.kind === 'rate_limit' && e.resource === 'search' ? e.reset * 1000 - Date.now() + 1000 : -1;
@@ -167,8 +168,9 @@
     progress('Counting open issues');
     let openIssues;
     let openIssuesIncludePrs = false;
+    let openIssuesIncomplete = false;
     try {
-      openIssues = await countOpenIssues(profile, token, signal, progress);
+      ({ count: openIssues, incomplete: openIssuesIncomplete } = await countOpenIssues(profile, token, signal, progress));
     } catch (e) {
       if (e.kind === 'auth' || e.name === 'AbortError') throw e;
       openIssues = summary.openIssuesAndPrs;
@@ -183,6 +185,7 @@
       stars: summary.stars,
       openIssues,
       openIssuesIncludePrs,
+      openIssuesIncomplete,
       languages,
       languagesExact,
       languageRepoCount: langRepos.length,
@@ -396,6 +399,7 @@
       key: 'openIssues', label: 'Open issues', num: true, value: (row) => r(row).openIssues,
       cell: (row) => {
         if (!row.result) return text('');
+        if (r(row).openIssuesIncomplete) return approx(`≥ ${num(r(row).openIssues)}`, 'GitHub search timed out and returned a partial count, so the real number may be higher.');
         if (!r(row).openIssuesIncludePrs) return text(num(r(row).openIssues));
         return approx(`${num(r(row).openIssues)}*`, 'Search API unavailable, so this is the repos\' open_issues_count, which includes open pull requests.');
       },
@@ -550,12 +554,12 @@
 
   function exportCSV() {
     const header = ['company', 'github_org', 'eng_headcount', 'hiring_engineers', 'recent_funding', 'public_repos',
-      'active_repos_90d', 'open_issues', 'open_issues_include_prs', 'stars', 'top_languages', 'languages_method', 'status', 'notes'];
+      'active_repos_90d', 'open_issues', 'open_issues_note', 'stars', 'top_languages', 'languages_method', 'status', 'notes'];
     const lines = [header].concat(sortedRows().map((row) => {
       const res = r(row);
       return [
         row.input.company, row.input.github_org, row.input.eng_headcount, row.input.hiring_engineers, row.input.recent_funding,
-        res.publicRepos, res.activeRepos, res.openIssues, row.result ? (res.openIssuesIncludePrs ? 'Y' : 'N') : '',
+        res.publicRepos, res.activeRepos, res.openIssues, res.openIssuesIncomplete ? 'partial_search_result' : res.openIssuesIncludePrs ? 'includes_prs' : '',
         res.stars, res.languages ? L.formatLanguages(res.languages) : '',
         row.result ? (res.languagesExact ? 'exact_bytes' : 'estimated_by_repo_size') : '',
         STATUS[row.status].label, row.input.notes,
