@@ -209,10 +209,17 @@
 
   function hideBanner() { els.banner.hidden = true; els.banner.textContent = ''; }
 
+  // A finished row is fetched again once a token is available, to replace estimated languages with exact bytes.
+  function needsFetch(row, token) {
+    if (row.status !== 'done' && row.status !== 'not_found') return true;
+    return Boolean(token && row.result && !row.result.languagesExact);
+  }
+
   async function run() {
     const token = els.token.value.trim();
-    const targets = state.rows.filter((r) => r.status !== 'done' && r.status !== 'not_found');
+    const targets = state.rows.filter((r) => needsFetch(r, token));
     if (!targets.length) return;
+    targets.forEach((r) => { if (token && r.result && !r.result.languagesExact) state.cache.delete(r.input.github_org.toLowerCase()); });
 
     state.running = true;
     state.controller = new AbortController();
@@ -352,6 +359,7 @@
   els.token.addEventListener('input', () => {
     clearTimeout(tokenTimer);
     tokenTimer = setTimeout(refreshRateLimit, 600);
+    updateControls();
   });
 
   async function refreshRateLimit() {
@@ -541,10 +549,12 @@
   }
 
   function updateControls() {
-    const pending = state.rows.some((r) => r.status !== 'done' && r.status !== 'not_found');
+    const token = els.token.value.trim();
+    const pending = state.rows.some((r) => needsFetch(r, token));
     els.fetch.disabled = state.running || !pending;
-    els.fetch.textContent = state.rows.some((r) => r.status === 'rate_limited' || r.status === 'stopped' || r.status === 'error')
-      ? 'Fetch remaining' : 'Fetch GitHub signals';
+    if (state.rows.some((r) => r.status === 'rate_limited' || r.status === 'stopped' || r.status === 'error')) els.fetch.textContent = 'Fetch remaining';
+    else if (state.rows.some((r) => r.status === 'done') && pending) els.fetch.textContent = 'Fetch exact languages';
+    else els.fetch.textContent = 'Fetch GitHub signals';
     els.stop.hidden = !state.running;
     els.exportBtn.disabled = state.running || !state.rows.some((r) => r.result);
     els.sample.disabled = state.running;

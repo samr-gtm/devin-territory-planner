@@ -12,7 +12,7 @@ One row per company with your input columns plus:
 | --- | --- |
 | Public repos | `public_repos` on the org or user profile |
 | Active repos (90d) | Public repos whose `pushed_at` is within the last 90 days |
-| Open issues | Search API count of `is:issue is:open` across the org (pull requests excluded). If the search API is unavailable, falls back to the sum of `open_issues_count`, which includes PRs, and marks the value with `*` |
+| Open issues | Search API count of `is:issue is:open is:public` across the org (pull requests excluded). If GitHub reports the search as incomplete, the value is shown as `≥ N`. If the search API is unavailable, falls back to the sum of `open_issues_count`, which includes PRs, and marks the value with `*` |
 | Stars | Sum of `stargazers_count` across all public repos |
 | Top languages | Top 5 languages by bytes across non-fork, non-empty repos, with share of total |
 | Status | Done, not found, rate limited, error, with details |
@@ -22,7 +22,7 @@ One row per company with your input columns plus:
 ### Languages: exact vs estimated
 
 - **With a token**, the app calls `/repos/{owner}/{repo}/languages` for every non-fork repo and sums the bytes (exact).
-- **Without a token**, that would cost one request per repo, which the 60 requests/hour unauthenticated limit can't cover. Instead the app estimates using each repo's primary language weighted by repo size. Estimated values are shown in grey with a `≈` prefix.
+- **Without a token**, that would cost one request per repo, which the 60 requests/hour unauthenticated limit can't cover. Instead the app estimates using each repo's primary language weighted by repo size. Estimated values are shown in grey with a `≈` prefix. Adding a token afterwards enables **Fetch exact languages**, which refetches those rows.
 
 ## Input
 
