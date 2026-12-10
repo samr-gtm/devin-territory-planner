@@ -92,7 +92,7 @@ tr.why-row ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 2px
 tr.why-row li.zero { color: var(--text-muted); }
 tr.why-row .pts { display: inline-block; min-width: 36px; font-family: var(--mono); font-variant-numeric: tabular-nums; }
 .why-inner { position: sticky; left: 40px; max-width: min(960px, calc(100vw - 120px)); }
-.why-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 8px 24px; }
+.why-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr)); gap: 8px 24px; }
 td.empty-row { text-align: center; color: var(--text-muted); padding: 24px; }
 .muted { color: var(--text-muted); }
 .approx { color: var(--text-muted); cursor: help; }
