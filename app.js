@@ -2,6 +2,7 @@
   'use strict';
 
   const L = window.TerritoryLib;
+  const S = window.TerritoryScoring;
   const API = 'https://api.github.com';
   const LANGUAGE_CONCURRENCY = 8;
   const $ = (id) => document.getElementById(id);
@@ -14,7 +15,9 @@
 
   const state = {
     rows: [],
-    sort: { key: null, dir: 'asc' },
+    // Default: Tier 1 first, then highest combined Fit + Timing.
+    sort: { key: 'tier', dir: 'asc' },
+    expanded: new Set(),
     running: false,
     controller: null,
     rate: {},
@@ -143,6 +146,7 @@
     const summary = L.summarizeRepos(repos, Date.now(), L.ACTIVE_WINDOW_DAYS);
 
     let languages;
+    let languageTotals;
     let languagesExact = false;
     let languageSkipped = 0;
     const langRepos = L.languageRepos(repos);
@@ -159,11 +163,12 @@
         done++;
         if (done % 5 === 0 || done === langRepos.length) progress(`Reading languages, ${done} of ${langRepos.length} repos`);
       });
-      languages = L.topLanguages(totals, 5);
+      languageTotals = totals;
       languagesExact = true;
     } else {
-      languages = L.topLanguages(L.approxLanguageBytes(repos), 5);
+      languageTotals = L.approxLanguageBytes(repos);
     }
+    languages = L.topLanguages(languageTotals, 5);
 
     progress('Counting open issues');
     let openIssues;
@@ -187,7 +192,12 @@
       openIssuesIncludePrs,
       openIssuesIncomplete,
       languages,
+      languageTotals,
       languagesExact,
+      // Kept for the legacy signals in scoring.js (Python 2-era, AngularJS, large repos).
+      repoFacts: langRepos.map((x) => ({
+        name: x.name, description: x.description, topics: x.topics, language: x.language, size: x.size, pushed_at: x.pushed_at,
+      })),
       languageRepoCount: langRepos.length,
       languageSkipped,
       fetchedAt: new Date(),
@@ -316,6 +326,7 @@
       const n = parsed.companies.length;
       p.textContent = `${n} compan${n === 1 ? 'y' : 'ies'} loaded${parsed.warnings.length ? `, ${parsed.warnings.length} warning${parsed.warnings.length === 1 ? '' : 's'}:` : '.'}`;
       els.parse.append(p);
+      state.expanded.clear();
       state.rows = parsed.companies.map((input, id) => {
         const cached = state.cache.get(input.github_org.toLowerCase());
         return { id, input, status: cached ? 'done' : 'pending', message: '', result: cached || null };
@@ -386,7 +397,28 @@
   const num = (v) => (v === null || v === undefined ? '' : Number(v).toLocaleString());
   const r = (row) => row.result || {};
 
+  const sc = (row) => row.score || {};
+
   const COLUMNS = [
+    {
+      key: 'why', label: 'Why', sortable: false, cls: 'why-toggle',
+      cell: (row) => {
+        if (!row.score) return text('');
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'disclosure';
+        const open = state.expanded.has(row.id);
+        b.setAttribute('aria-expanded', String(open));
+        b.setAttribute('aria-label', `Why this score: ${row.input.company}`);
+        b.title = 'Why this score';
+        b.textContent = open ? '▾' : '▸';
+        b.addEventListener('click', () => {
+          if (state.expanded.has(row.id)) state.expanded.delete(row.id); else state.expanded.add(row.id);
+          render();
+        });
+        return b;
+      },
+    },
     { key: 'company', label: 'Company', value: (row) => row.input.company, cell: (row) => text(row.input.company) },
     {
       key: 'github_org', label: 'GitHub org', cls: 'org', value: (row) => row.input.github_org,
@@ -396,6 +428,31 @@
         a.target = '_blank'; a.rel = 'noopener noreferrer';
         a.textContent = r(row).login || row.input.github_org;
         return a;
+      },
+    },
+    {
+      key: 'tier', label: 'Tier', value: (row) => (row.score ? row.score.tier * 100 - row.score.combined : null),
+      cell: (row) => {
+        if (!row.score) return text('');
+        const s = text(`Tier ${row.score.tier}`);
+        s.className = `tier tier-${row.score.tier}`;
+        s.title = row.score.tierReason;
+        return s;
+      },
+    },
+    { key: 'fit', label: 'Fit', num: true, value: (row) => sc(row).fit, cell: (row) => text(row.score ? row.score.fit.toFixed(1) : '') },
+    { key: 'timing', label: 'Timing', num: true, value: (row) => sc(row).timing, cell: (row) => text(row.score ? row.score.timing.toFixed(1) : '') },
+    {
+      key: 'play', label: 'Play', cls: 'play', value: (row) => sc(row).play,
+      cell: (row) => {
+        if (!row.score) return text('');
+        const wrap = document.createElement('span');
+        const name = document.createElement('strong');
+        name.textContent = row.score.play;
+        const pitch = document.createElement('small');
+        pitch.textContent = row.score.pitch;
+        wrap.append(name, pitch);
+        return wrap;
       },
     },
     { key: 'eng_headcount', label: 'Eng headcount', num: true, value: (row) => row.input.eng_headcount, cell: (row) => text(num(row.input.eng_headcount)) },
@@ -456,6 +513,14 @@
       const th = document.createElement('th');
       th.scope = 'col';
       if (c.num) th.className = 'num';
+      if (c.sortable === false) {
+        const label = document.createElement('span');
+        label.className = 'visually-hidden';
+        label.textContent = c.label;
+        th.append(label);
+        tr.append(th);
+        return;
+      }
       const active = state.sort.key === c.key;
       th.setAttribute('aria-sort', active ? (state.sort.dir === 'asc' ? 'ascending' : 'descending') : 'none');
       const b = document.createElement('button');
@@ -478,11 +543,48 @@
 
   function sortedRows() {
     const col = COLUMNS.find((c) => c.key === state.sort.key);
-    if (!col) return state.rows;
+    if (!col || !col.value) return state.rows;
     return state.rows.slice().sort((a, b) => L.compareValues(col.value(a), col.value(b), state.sort.dir) || a.id - b.id);
   }
 
+  function updateScores() {
+    state.rows.forEach((row) => { row.score = row.result ? S.scoreAccount(row.input, row.result) : null; });
+  }
+
+  function whyRow(row) {
+    const tr = document.createElement('tr');
+    tr.className = 'why-row';
+    const td = document.createElement('td');
+    td.colSpan = COLUMNS.length;
+    const head = document.createElement('p');
+    head.textContent = `Tier ${row.score.tier}: ${row.score.tierReason}. ${row.score.play}: ${row.score.pitch}`;
+    td.append(head);
+    const grid = document.createElement('div');
+    grid.className = 'why-grid';
+    ['Fit', 'Timing'].forEach((kind) => {
+      const box = document.createElement('div');
+      const h = document.createElement('h3');
+      h.textContent = `${kind} ${(kind === 'Fit' ? row.score.fit : row.score.timing).toFixed(1)} / 10`;
+      const ul = document.createElement('ul');
+      row.score.reasons.filter((x) => x.score === kind).forEach((x) => {
+        const li = document.createElement('li');
+        const pts = document.createElement('span');
+        pts.className = 'pts';
+        pts.textContent = x.points === null ? '·' : `+${x.points.toFixed(1)}`;
+        if (x.points === 0) li.className = 'zero';
+        li.append(pts, document.createTextNode(` ${x.group}: ${x.detail}${x.max !== null ? ` (max ${x.max})` : ''}`));
+        ul.append(li);
+      });
+      box.append(h, ul);
+      grid.append(box);
+    });
+    td.append(grid);
+    tr.append(td);
+    return tr;
+  }
+
   function render() {
+    updateScores();
     renderHead();
     const tbody = els.table.tBodies[0];
     tbody.textContent = '';
@@ -505,6 +607,7 @@
         tr.append(td);
       });
       tbody.append(tr);
+      if (row.score && state.expanded.has(row.id)) tbody.append(whyRow(row));
     }
     renderSummary();
   }
@@ -563,12 +666,16 @@
   }
 
   function exportCSV() {
-    const header = ['company', 'github_org', 'eng_headcount', 'hiring_engineers', 'recent_funding', 'public_repos',
+    updateScores();
+    const header = ['company', 'github_org', 'tier', 'fit', 'timing', 'play', 'pitch', 'eng_headcount', 'hiring_engineers', 'recent_funding', 'public_repos',
       'active_repos_90d', 'open_issues', 'open_issues_note', 'stars', 'top_languages', 'languages_method', 'status', 'notes'];
     const lines = [header].concat(sortedRows().map((row) => {
       const res = r(row);
       return [
-        row.input.company, row.input.github_org, row.input.eng_headcount, row.input.hiring_engineers, row.input.recent_funding,
+        row.input.company, row.input.github_org,
+        row.score ? row.score.tier : '', row.score ? row.score.fit : '', row.score ? row.score.timing : '',
+        row.score ? row.score.play : '', row.score ? row.score.pitch : '',
+        row.input.eng_headcount, row.input.hiring_engineers, row.input.recent_funding,
         res.publicRepos, res.activeRepos, res.openIssues, res.openIssuesIncomplete ? 'partial_search_result' : res.openIssuesIncludePrs ? 'includes_prs' : '',
         res.stars, res.languages ? L.formatLanguages(res.languages) : '',
         row.result ? (res.languagesExact ? 'exact_bytes' : 'estimated_by_repo_size') : '',
