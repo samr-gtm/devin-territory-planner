@@ -688,7 +688,7 @@
     const byTier = (a, b) => a.score.tier - b.score.tier || b.score.combined - a.score.combined || a.id - b.id;
     const reasons = (score, kind) => score.reasons
       .filter((x) => x.score === kind && x.points)
-      .map((x) => `+${x.points.toFixed(1)} ${x.group}: ${x.detail}`).join('; ');
+      .map((x) => `${x.group} +${x.points.toFixed(1)}: ${x.detail}`).join('; ');
     const lines = [header].concat(state.rows.filter((row) => row.score).sort(byTier).map((row) => {
       const res = r(row);
       return [
