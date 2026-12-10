@@ -42,6 +42,8 @@ test('parseCompanies rejects an unclosed quote instead of swallowing rows', () =
   const { companies, errors } = L.parseCompanies('company,github_org,notes\nA,a,"open note\nB,b,fine\nC,c,ok');
   assert.strictEqual(companies.length, 0);
   assert.match(errors[0], /^Line 2 opens a quoted field/);
+  const crlf = L.parseCompanies('company,github_org,notes\r\nA,a,ok\r\nB,b,"open\r\nC,c,ok');
+  assert.match(crlf.errors[0], /^Line 3 opens a quoted field/);
 });
 
 test('parseCompanies requires company and github_org columns', () => {

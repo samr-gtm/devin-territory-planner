@@ -26,7 +26,7 @@
     const src = String(text || '').replace(/^\uFEFF/, '');
     for (let i = 0; i < src.length; i++) {
       const c = src[i];
-      if (c === '\n') line++;
+      if (c === '\r' || (c === '\n' && src[i - 1] !== '\r')) line++;
       if (inQuotes) {
         if (c === '"') {
           if (src[i + 1] === '"') { field += '"'; i++; }
