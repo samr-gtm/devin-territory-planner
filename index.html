@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Territory planner: GitHub signals</title>
+  <meta name="referrer" content="no-referrer">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <h1>Territory planner</h1>
+    <span class="topbar-sub">Public GitHub signals per account</span>
+  </header>
+
+  <main>
+    <section class="panel" aria-labelledby="input-title">
+      <div class="panel-head">
+        <h2 id="input-title">1. Companies</h2>
+        <div class="row-actions">
+          <button type="button" id="load-sample" class="btn">Load sample</button>
+          <a class="btn" href="sample-companies.csv" download>Download sample CSV</a>
+        </div>
+      </div>
+      <p class="hint">Columns: <code>company</code>, <code>github_org</code> (required), <code>eng_headcount</code>, <code>hiring_engineers</code> (Y/N), <code>recent_funding</code> (Y/N), <code>notes</code> (optional). The first row must be the header.</p>
+      <div class="input-grid">
+        <label class="field">
+          <span>Upload CSV</span>
+          <input type="file" id="csv-file" accept=".csv,text/csv">
+        </label>
+        <label class="field field-wide">
+          <span>Or paste CSV</span>
+          <textarea id="csv-text" rows="6" spellcheck="false" placeholder="company,github_org,eng_headcount,hiring_engineers,recent_funding,notes&#10;Netflix,Netflix,,,,NASDAQ: NFLX"></textarea>
+        </label>
+      </div>
+      <div id="parse-status" class="status-box" role="status" aria-live="polite"></div>
+    </section>
+
+    <section class="panel" aria-labelledby="token-title">
+      <h2 id="token-title">2. GitHub access (optional)</h2>
+      <label class="field">
+        <span>Personal access token</span>
+        <input type="password" id="token" autocomplete="off" spellcheck="false" placeholder="ghp_… or github_pat_…">
+      </label>
+      <p class="hint">Without a token GitHub allows 60 requests per hour from your IP, enough for roughly 10 mid-size orgs, and languages are estimated. With a token the limit is 5,000 per hour and languages use exact byte counts. The token stays in this page's memory only: it is never saved, logged or sent anywhere except api.github.com, and it is gone when you reload. A token with no scopes is enough.</p>
+      <p id="rate-status" class="rate" aria-live="polite"></p>
+    </section>
+
+    <section class="panel" aria-labelledby="results-title">
+      <div class="panel-head">
+        <h2 id="results-title">3. Signals</h2>
+        <div class="row-actions">
+          <button type="button" id="fetch" class="btn btn-primary" disabled>Fetch GitHub signals</button>
+          <button type="button" id="stop" class="btn" hidden>Stop</button>
+          <button type="button" id="export" class="btn" disabled>Export CSV</button>
+        </div>
+      </div>
+      <div id="banner" class="banner" role="alert" hidden></div>
+      <p id="summary" class="summary" aria-live="polite"></p>
+      <div class="table-wrap">
+        <table id="results">
+          <thead><tr></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <p class="hint">Open issues excludes pull requests. Active repos were pushed to in the last 90 days. Stars and active repos cover all public repos; languages skip forks and empty repos. Click a column header to sort.</p>
+    </section>
+  </main>
+
+  <script src="lib.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
