@@ -2,6 +2,8 @@
 
 A static web app for territory planning: upload a list of companies and their GitHub orgs, and it pulls public engineering signals for each one from the GitHub REST API into a sortable table.
 
+**Live:** https://samr-gtm.github.io/devin-territory-planner/
+
 Plain HTML, CSS and JavaScript. No build step, no backend, no dependencies.
 
 ## What it shows
@@ -83,7 +85,7 @@ Rows without a `github_org` are skipped, and invalid values are blanked; each on
 2. Optionally paste a GitHub personal access token (see below).
 3. Click **Fetch GitHub signals**. Rows fill in as each org finishes.
 4. Click any column header to sort; click again to reverse. Empty values always sort last.
-5. **Export CSV** downloads the table as shown, including how languages were computed.
+5. The summary bar at the top counts Tier 1, 2 and 3 accounts. **Export to CSV** downloads the scored accounts, Tier 1 first and then by Fit + Timing. Each row includes the raw signals, how languages were computed, and the points behind both scores.
 
 ### Token and rate limits
 
@@ -110,11 +112,11 @@ python3 -m http.server 8080
 
 ## Deploy to GitHub Pages
 
-1. In the repo, go to **Settings → Pages**.
-2. Under **Build and deployment**, set **Source** to **Deploy from a branch**, pick `main` and `/ (root)`, and save.
-3. The site is published at `https://<owner>.github.io/devin-territory-planner/` within a minute or two.
+Every push to `main` runs the unit tests and then publishes the app to https://samr-gtm.github.io/devin-territory-planner/ through [`.github/workflows/pages.yml`](.github/workflows/pages.yml). Pull requests run only the tests.
 
-`.nojekyll` is included so Pages serves the files as-is.
+One-time setup by a repo admin: go to **Settings → Pages**, set **Source** to **GitHub Actions**, then merge to `main` or run the workflow from the **Actions** tab.
+
+To host a fork, do the same in the fork. The URL becomes `https://<owner>.github.io/<repo>/`.
 
 ## Tests
 

@@ -11,6 +11,7 @@
     file: $('csv-file'), text: $('csv-text'), sample: $('load-sample'), parse: $('parse-status'),
     token: $('token'), rate: $('rate-status'), fetch: $('fetch'), stop: $('stop'), exportBtn: $('export'),
     banner: $('banner'), summary: $('summary'), table: $('results'),
+    tierCounts: [1, 2, 3].map((t) => $(`count-tier-${t}`)), scoredCount: $('count-scored'), totalCount: $('count-total'),
   };
 
   const state = {
@@ -625,7 +626,15 @@
     requestAnimationFrame(() => { renderQueued = false; render(); });
   }
 
+  function renderTierSummary() {
+    const scored = state.rows.filter((row) => row.score);
+    els.tierCounts.forEach((el, i) => { el.textContent = String(scored.filter((row) => row.score.tier === i + 1).length); });
+    els.scoredCount.textContent = String(scored.length);
+    els.totalCount.textContent = state.rows.length ? `of ${state.rows.length} account${state.rows.length === 1 ? '' : 's'}` : 'No accounts loaded';
+  }
+
   function renderSummary() {
+    renderTierSummary();
     if (!state.rows.length) { els.summary.textContent = ''; return; }
     const counts = {};
     state.rows.forEach((row) => { counts[row.status] = (counts[row.status] || 0) + 1; });
@@ -675,7 +684,12 @@
     updateScores();
     const header = ['company', 'github_org', 'tier', 'fit', 'timing', 'play', 'pitch', 'eng_headcount', 'hiring_engineers', 'recent_funding', 'public_repos',
       'active_repos_90d', 'open_issues', 'open_issues_note', 'stars', 'top_languages', 'languages_method', 'status', 'notes'];
-    const lines = [header].concat(sortedRows().map((row) => {
+    header.push('fit_reasons', 'timing_reasons');
+    const byTier = (a, b) => a.score.tier - b.score.tier || b.score.combined - a.score.combined || a.id - b.id;
+    const reasons = (score, kind) => score.reasons
+      .filter((x) => x.score === kind && x.points)
+      .map((x) => `+${x.points.toFixed(1)} ${x.group}: ${x.detail}`).join('; ');
+    const lines = [header].concat(state.rows.filter((row) => row.score).sort(byTier).map((row) => {
       const res = r(row);
       return [
         row.input.company, row.input.github_org,
@@ -686,17 +700,22 @@
         res.stars, res.languages ? L.formatLanguages(res.languages) : '',
         row.result ? (res.languagesExact ? 'exact_bytes' : 'estimated_by_repo_size') : '',
         STATUS[row.status].label, row.input.notes,
+        reasons(row.score, 'Fit'), reasons(row.score, 'Timing'),
       ];
     }));
     const blob = new Blob([L.toCSV(lines)], { type: 'text/csv' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = `territory-github-signals-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `territory-scored-accounts-${new Date().toISOString().slice(0, 10)}.csv`;
     document.body.append(a);
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   }
+
+  const tiers = S.SCORING_CONFIG.tiers;
+  $('hint-tier-1').textContent = `Fit ≥ ${tiers.fitMin} and Timing ≥ ${tiers.timingMin}`;
+  $('hint-tier-2').textContent = `Fit ≥ ${tiers.fitMin} or Timing ≥ ${tiers.timingMin}`;
 
   render();
   updateControls();

@@ -9,14 +9,30 @@
 </head>
 <body>
   <header class="topbar">
-    <h1>Territory planner</h1>
-    <span class="topbar-sub">Public GitHub signals per account</span>
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true"></span>
+      <div>
+        <h1>Territory planner</h1>
+        <p class="topbar-sub">Score accounts on public GitHub signals, then work the best ones first</p>
+      </div>
+    </div>
   </header>
 
   <main>
+    <section class="summary-bar" aria-label="Account summary">
+      <div class="stat stat-tier-1"><span class="stat-label">Tier 1</span><span class="stat-value" id="count-tier-1">0</span><span class="stat-hint" id="hint-tier-1"></span></div>
+      <div class="stat stat-tier-2"><span class="stat-label">Tier 2</span><span class="stat-value" id="count-tier-2">0</span><span class="stat-hint" id="hint-tier-2"></span></div>
+      <div class="stat stat-tier-3"><span class="stat-label">Tier 3</span><span class="stat-value" id="count-tier-3">0</span><span class="stat-hint">Neither threshold</span></div>
+      <div class="stat stat-total"><span class="stat-label">Scored</span><span class="stat-value" id="count-scored">0</span><span class="stat-hint" id="count-total">No accounts loaded</span></div>
+      <div class="summary-actions">
+        <button type="button" id="export" class="btn btn-primary" disabled>Export to CSV</button>
+        <span class="stat-hint">Scored accounts, Tier 1 first</span>
+      </div>
+    </section>
+
     <section class="panel" aria-labelledby="input-title">
       <div class="panel-head">
-        <h2 id="input-title">1. Companies</h2>
+        <h2 id="input-title"><span class="step">1</span>Companies</h2>
         <div class="row-actions">
           <button type="button" id="load-sample" class="btn">Load sample</button>
           <a class="btn" href="sample-companies.csv" download>Download sample CSV</a>
@@ -37,7 +53,7 @@
     </section>
 
     <section class="panel" aria-labelledby="token-title">
-      <h2 id="token-title">2. GitHub access (optional)</h2>
+      <h2 id="token-title"><span class="step">2</span>GitHub access <span class="optional">optional</span></h2>
       <label class="field">
         <span>Personal access token</span>
         <input type="password" id="token" autocomplete="off" spellcheck="false" placeholder="ghp_… or github_pat_…">
@@ -48,11 +64,10 @@
 
     <section class="panel" aria-labelledby="results-title">
       <div class="panel-head">
-        <h2 id="results-title">3. Signals</h2>
+        <h2 id="results-title"><span class="step">3</span>Scored accounts</h2>
         <div class="row-actions">
           <button type="button" id="fetch" class="btn btn-primary" disabled>Fetch GitHub signals</button>
           <button type="button" id="stop" class="btn" hidden>Stop</button>
-          <button type="button" id="export" class="btn" disabled>Export CSV</button>
         </div>
       </div>
       <div id="banner" class="banner" role="alert" hidden></div>
