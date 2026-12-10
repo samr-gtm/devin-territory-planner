@@ -156,7 +156,9 @@
 
   function toCSV(rows) {
     const esc = (v) => {
-      const s = v === null || v === undefined ? '' : String(v);
+      let s = v === null || v === undefined ? '' : String(v);
+      // Neutralize spreadsheet formulas (CSV injection) in text cells.
+      if (typeof v === 'string' && /^[=+\-@\t\r]/.test(s)) s = `'${s}`;
       return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
     };
     return rows.map((r) => r.map(esc).join(',')).join('\n') + '\n';

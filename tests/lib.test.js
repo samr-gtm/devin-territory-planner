@@ -76,6 +76,7 @@ test('compareValues sorts empties last in both directions', () => {
 
 test('toCSV escapes and nextPageUrl reads Link headers', () => {
   assert.strictEqual(L.toCSV([['a,b', 'c"d', 1]]), '"a,b","c""d",1\n');
+  assert.strictEqual(L.toCSV([['=HYPERLINK("x")', '+1', '@SUM(A1)', '-2', -3, 'ok']]), '"\'=HYPERLINK(""x"")",\'+1,\'@SUM(A1),\'-2,-3,ok\n');
   const link = '<https://api.github.com/x?page=2>; rel="next", <https://api.github.com/x?page=5>; rel="last"';
   assert.strictEqual(L.nextPageUrl(link), 'https://api.github.com/x?page=2');
   assert.strictEqual(L.nextPageUrl(null), null);
