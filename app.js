@@ -101,7 +101,7 @@
 
   async function countOpenIssues(profile, token, signal, progress) {
     const qualifier = profile.type === 'Organization' ? 'org' : 'user';
-    const url = `${API}/search/issues?q=${encodeURIComponent(`${qualifier}:${profile.login} is:issue is:open`)}&per_page=1`;
+    const url = `${API}/search/issues?q=${encodeURIComponent(`${qualifier}:${profile.login} is:issue is:open is:public`)}&per_page=1`;
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
         return (await request(url, token, signal)).data.total_count;
