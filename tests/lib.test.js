@@ -194,6 +194,8 @@ test('detectVersions reads runtime and framework versions from root files', () =
     <build><plugins><plugin><artifactId>maven-compiler-plugin</artifactId><configuration><release>8</release></configuration></plugin></plugins></build></project>`), { java: '8' });
   assert.deepStrictEqual(L.detectVersions('pom.xml', `<project><profiles><profile><id>jdk17</id><properties><maven.compiler.release>17</maven.compiler.release></properties></profile></profiles>
     <properties><maven.compiler.release>8</maven.compiler.release></properties></project>`), { java: '8' });
+  assert.deepStrictEqual(L.detectVersions('pom.xml', `<project><properties><maven.compiler.release>8</maven.compiler.release><docs>17</docs></properties>
+    <build><plugins><plugin><artifactId>maven-javadoc-plugin</artifactId><configuration><release>\${docs}</release></configuration></plugin></plugins></build></project>`), { java: '8' });
   assert.deepStrictEqual(L.detectVersions('pom.xml', `<project><properties><jdk>1.8</jdk></properties>
     <build><plugins><plugin><artifactId>maven-compiler-plugin</artifactId><configuration><release>\${jdk}</release></configuration></plugin></plugins></build></project>`), { java: '8' });
   assert.deepStrictEqual(L.detectVersions('pom.xml', `<project><properties><java.version>\${y}</java.version><maven.compiler.source>1.8</maven.compiler.source></properties></project>`), { java: '8' });

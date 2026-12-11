@@ -416,7 +416,8 @@ function detectVersions(filename, text) {
       // Resolve one level of ${alias}, e.g. <maven.compiler.release>${java.version}</maven.compiler.release>.
       const prop = (k) => resolve(rawProp(k));
       const isJava = (v) => v && /^(1\.\d+|\d+)$/.test(v);
-      const tag = (t) => resolve(firstMatch(pom, [new RegExp(`<${t}>\\s*([^<\\s]+)\\s*</${t}>`)]));
+      const compiler = (pom.match(/<plugin>[\s\S]*?<\/plugin>/g) || []).find((p) => /<artifactId>\s*maven-compiler-plugin\s*</.test(p)) || '';
+      const tag = (t) => resolve(firstMatch(compiler, [new RegExp(`<${t}>\\s*([^<\\s]+)\\s*</${t}>`)]));
       // Maven uses release over source/target. A declared release we can't resolve means unknown, not a fallback to source.
       const releases = [tag('release'), prop('maven.compiler.release')].filter(Boolean);
       const sources = [prop('java.version'), prop('maven.compiler.source'), tag('source'), prop('maven.compiler.target')];
