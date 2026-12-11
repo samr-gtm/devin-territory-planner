@@ -307,9 +307,15 @@ const SCORING_CONFIG = {
           const T = f.techDebt;
           const eol = fit.parts.eolDebt >= second * T.eolVersions.points && fit.facts.eolFindings.length;
           const deps = fit.parts.depsDebt >= second * T.outdatedDeps.points;
-          const issues = fit.parts.issuesDebt >= second * T.openIssues.points || (!eol && !deps);
           const d = [];
           const leads = [];
+          // With no driver past the secondary threshold, name the strongest one relative to its max.
+          const shares = { issues: fit.parts.issuesDebt / T.openIssues.points, deps: fit.parts.depsDebt / T.outdatedDeps.points, eol: fit.parts.eolDebt / T.eolVersions.points };
+          const top = Object.keys(shares).reduce((a, k) => (shares[k] > shares[a] ? k : a), 'issues');
+          const fallback = !eol && !deps;
+          const issues = fit.parts.issuesDebt >= second * T.openIssues.points || (fallback && (top === 'issues' || (top === 'eol' && !fit.facts.eolFindings.length)));
+          if (fallback && top === 'eol' && fit.facts.eolFindings.length) { d.push(fit.facts.eolFindings[0]); leads.push('version upgrades'); }
+          if (fallback && top === 'deps') { d.push(`${pct(fit.facts.outdatedShare)} of dependencies a major version behind`); leads.push('dependency upgrades'); }
           if (eol) { d.push(fit.facts.eolFindings[0]); leads.push('version upgrades'); }
           if (deps) { d.push(`${pct(fit.facts.outdatedShare)} of dependencies a major version behind`); if (!eol) leads.push('dependency upgrades'); }
           if (issues) { d.push(`high open issues (${fmt(fit.facts.perRepo)} per repo)`); leads.push('backlog burn-down'); }

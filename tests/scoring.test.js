@@ -158,6 +158,15 @@ test('accounts with no public repos or too few scanned repos are unaffected by e
   assert.deepStrictEqual(few.eolFindings, []);
 });
 
+test('tech debt pitch names the strongest moderate driver, not an empty backlog', () => {
+  const s = S.scoreAccount(input({}), result({
+    publicRepos: 10, openIssues: 0, languageTotals: { Go: 1 },
+    dependencies: { ...scanned([...many(1, { active: true, versions: { node: '14' } }), ...many(9, { active: true, versions: {} })]), checked: 40, outdated: 9, share: 0.225 },
+  }));
+  assert.strictEqual(s.play, 'Tech debt play');
+  assert.strictEqual(s.pitch, '23% of dependencies a major version behind → lead with Devin for dependency upgrades.');
+});
+
 test('end-of-life thresholds come from SCORING_CONFIG.endOfLife and tech debt stays capped', () => {
   const deps = scanned(many(5, { active: true, versions: { node: '18' } }));
   const res = result({ publicRepos: 5, openIssues: 100, dependencies: deps });
