@@ -408,7 +408,8 @@ function detectVersions(filename, text) {
       }
       set('django', dep('pypi', 'django'));
     } else if (filename === 'pom.xml') {
-      const pom = src.replace(/<!--[\s\S]*?-->/g, '');
+      // Profiles are opt-in, so read the default build only.
+      const pom = src.replace(/<!--[\s\S]*?-->/g, '').replace(/<profiles>[\s\S]*?<\/profiles>/g, '');
       const props = /<properties>([\s\S]*?)<\/properties>/.exec(pom);
       const resolve = (v) => v && v.replace(/\$\{([^}]+)\}/g, (all, a) => rawProp(a) || all);
       const rawProp = (k) => { const m = props && new RegExp(`<${k.replace(/\./g, '\\.')}>\\s*([^<\\s]+)\\s*</`).exec(props[1]); return m ? m[1] : null; };
