@@ -181,20 +181,26 @@
 
   // ---------- Dependencies (tech debt signal) ----------
 
-  // Root manifest files checked per repo, by the repo's primary language.
+  // Root files read per repo, by the repo's primary language: dependency manifests plus runtime version files.
+  const JS_FILES = ['package.json', '.nvmrc'];
+  const JVM_FILES = ['pom.xml', 'build.gradle', 'build.gradle.kts'];
   const MANIFESTS_BY_LANGUAGE = {
-    JavaScript: ['package.json'], TypeScript: ['package.json'], Vue: ['package.json'], Svelte: ['package.json'],
-    Python: ['requirements.txt', 'pyproject.toml'],
+    JavaScript: JS_FILES, TypeScript: JS_FILES, Vue: JS_FILES, Svelte: JS_FILES,
+    Python: ['requirements.txt', 'pyproject.toml', '.python-version'],
     Go: ['go.mod'],
-    Java: ['pom.xml'], Kotlin: ['pom.xml'], Scala: ['pom.xml'], Groovy: ['pom.xml'],
+    Java: JVM_FILES, Kotlin: JVM_FILES, Scala: JVM_FILES, Groovy: JVM_FILES,
+    Ruby: ['Gemfile.lock'],
   };
 
-  // Most recently pushed non-fork, non-archived repos whose language has a manifest we can read.
-  function dependencyRepos(repos, n) {
-    return languageRepos(repos)
-      .filter((r) => !r.archived && MANIFESTS_BY_LANGUAGE[r.language])
-      .sort((a, b) => Date.parse(b.pushed_at || 0) - Date.parse(a.pushed_at || 0))
-      .slice(0, n);
+  // Non-fork, non-archived repos with a supported language: the `active` most recently pushed within the activity
+  // window, then the `inactive` largest of the rest. Each is tagged with `active`.
+  function scanRepos(repos, now, active, inactive) {
+    const cutoff = now - ACTIVE_WINDOW_DAYS * 86400000;
+    const candidates = languageRepos(repos).filter((r) => !r.archived && MANIFESTS_BY_LANGUAGE[r.language]);
+    const isActive = (r) => r.pushed_at && Date.parse(r.pushed_at) >= cutoff;
+    const recent = candidates.filter(isActive).sort((a, b) => Date.parse(b.pushed_at) - Date.parse(a.pushed_at)).slice(0, active);
+    const old = candidates.filter((r) => !isActive(r)).sort((a, b) => (b.size || 0) - (a.size || 0)).slice(0, inactive);
+    return [...recent.map((r) => ({ ...r, active: true })), ...old.map((r) => ({ ...r, active: false }))];
   }
 
   // Lowest concrete version a spec allows: "^1.2.3" -> "1.2.3", ">=2,<3" -> "2". Specs without one ("*", "<3", git URLs) -> null.
@@ -283,6 +289,17 @@
     return deps;
   }
 
+  // Gemfile.lock: direct DEPENDENCIES, with resolved versions from the top-level GEM specs.
+  function parseGemfileLock(text) {
+    const resolved = {};
+    for (const m of text.matchAll(/^ {4}([A-Za-z0-9][\w.-]*) \(([^)\s]+)[^)]*\)\s*$/gm)) resolved[m[1]] = m[2];
+    const block = /^DEPENDENCIES\r?\n((?: {2}\S.*\r?\n?)*)/m.exec(text);
+    if (!block) return [];
+    return block[1].split(/\r?\n/).map((l) => /^ {2}([A-Za-z0-9][\w.-]*?)!?(?:\s|$)/.exec(l)).filter(Boolean)
+      .map((m) => ({ system: 'rubygems', name: m[1], version: baseVersion(resolved[m[1]]) }))
+      .filter((d) => d.version);
+  }
+
   function parseGoMod(text) {
     const deps = [];
     let inBlock = false;
@@ -319,9 +336,80 @@
     else if (filename === 'pyproject.toml') deps = parsePyproject(src);
     else if (filename === 'go.mod') deps = parseGoMod(src);
     else if (filename === 'pom.xml') deps = parsePom(src);
+    else if (filename === 'Gemfile.lock') deps = parseGemfileLock(src);
     else deps = [];
     const seen = new Set();
     return deps.filter((d) => (seen.has(dependencyKey(d)) ? false : seen.add(dependencyKey(d))));
+  }
+
+  // ---------- Runtime and framework versions ----------
+
+  // "1.8" / "1_8" -> "8"; other Java versions unchanged.
+  const javaVersion = (v) => (v ? String(v).replace(/^1[._](\d+)$/, '$1') : null);
+  const firstMatch = (text, patterns) => {
+    for (const re of patterns) { const m = re.exec(text); if (m) return m[1]; }
+    return null;
+  };
+
+  // Lowest runtime/framework versions a root file declares, keyed by tech (node, python, java, angularjs, react,
+  // django, rails, spring-boot). Matched against SCORING_CONFIG.endOfLife at scoring time.
+  function detectVersions(filename, text) {
+    const src = String(text || '');
+    const out = {};
+    const set = (tech, v) => { if (v) out[tech] = v; };
+    const dep = (system, name) => { const d = parseManifest(filename, src).find((x) => x.system === system && x.name === name); return d && d.version; };
+    if (filename === 'package.json') {
+      let pkg = null;
+      try { pkg = JSON.parse(src); } catch { /* unparseable */ }
+      if (pkg && pkg.engines && typeof pkg.engines.node === 'string') set('node', baseVersion(pkg.engines.node));
+      set('angularjs', dep('npm', 'angular'));
+      set('react', dep('npm', 'react'));
+    } else if (filename === '.nvmrc' || filename === '.node-version') {
+      set('node', baseVersion(src.trim()));
+    } else if (filename === '.python-version') {
+      set('python', baseVersion(src.trim()));
+    } else if (filename === 'requirements.txt' || filename === 'pyproject.toml') {
+      if (filename === 'pyproject.toml') {
+        set('python', baseVersion(firstMatch(src, [/^\s*requires-python\s*=\s*["']([^"']+)["']/m, /^\s*python\s*=\s*["']([^"']+)["']/m])));
+      }
+      set('django', dep('pypi', 'django'));
+    } else if (filename === 'pom.xml') {
+      const props = /<properties>([\s\S]*?)<\/properties>/.exec(src);
+      const prop = (k) => { const m = props && new RegExp(`<${k.replace(/\./g, '\\.')}>\\s*([^<\\s]+)\\s*</`).exec(props[1]); return m ? m[1] : null; };
+      const java = prop('maven.compiler.release') || prop('java.version') || prop('maven.compiler.source') || prop('maven.compiler.target')
+        || firstMatch(src, [/<(?:release|source)>\s*(1\.\d+|\d+)\s*<\//]);
+      if (java && /^(1\.\d+|\d+)$/.test(java)) set('java', javaVersion(java));
+      const parent = /<parent>([\s\S]*?)<\/parent>/.exec(src);
+      const boot = parent && /spring-boot-starter-parent/.test(parent[1]) ? baseVersion((/<version>\s*([^<]+?)\s*<\/version>/.exec(parent[1]) || [])[1]) : null;
+      const bootDep = parseManifest(filename, src).find((d) => d.name.startsWith('org.springframework.boot:'));
+      set('spring-boot', boot || (bootDep && bootDep.version));
+    } else if (filename === 'build.gradle' || filename === 'build.gradle.kts') {
+      set('java', javaVersion(firstMatch(src, [
+        /JavaLanguageVersion\.of\(\s*(\d+)\s*\)/,
+        /(?:source|target)Compatibility\s*=?\s*(?:JavaVersion\.VERSION_|["'])?(1[._]\d+|\d+)/,
+        /jvmTarget\s*(?:=|\.set\()\s*["'](1\.\d+|\d+)["']/,
+      ])));
+      set('spring-boot', baseVersion(firstMatch(src, [
+        /["']?org\.springframework\.boot["']?\s*\)?\s*version\s*\(?\s*["']([\d.]+)/,
+        /spring-boot-gradle-plugin:([\d.]+)/,
+        /springBootVersion\s*=\s*["']([\d.]+)/,
+      ])));
+    } else if (filename === 'Gemfile.lock') {
+      set('rails', baseVersion((/^ {4}rails \(([^)\s]+)/m.exec(src) || [])[1]));
+    }
+    return out;
+  }
+
+  const versionLess = (a, b) => {
+    const x = parseVersion(a);
+    const y = parseVersion(b);
+    return !!x && !!y && (x[0] < y[0] || (x[0] === y[0] && x[1] < y[1]));
+  };
+
+  // Keep the lowest version per tech across a repo's files.
+  function mergeVersions(into, found) {
+    for (const [tech, v] of Object.entries(found)) if (!into[tech] || versionLess(v, into[tech])) into[tech] = v;
+    return into;
   }
 
   // Default (latest stable) version from a deps.dev v3 GetPackage response.
@@ -349,6 +437,79 @@
     return { checked, outdated: behind.length, share: checked ? behind.length / checked : 0, examples };
   }
 
+  async function pool(items, size, fn) {
+    let i = 0;
+    const workers = Array.from({ length: Math.min(size, items.length) }, async () => {
+      while (i < items.length) { const item = items[i++]; await fn(item); }
+    });
+    await Promise.all(workers);
+  }
+
+  // Reads root files of sampled repos and looks up the latest version of each dependency.
+  // io: { fetchText(url) -> text|null, fetchJson(url) -> json|null, latestCache: Map, progress(msg), now }.
+  // Fetchers throw on network/HTTP errors (except 404 -> null); AbortError is rethrown, other per-file errors are skipped.
+  async function scanDependencies(repos, io, opts) {
+    const o = { activeRepos: 20, inactiveRepos: 10, maxLookups: 150, ...(opts || {}) };
+    const progress = io.progress || (() => {});
+    const sample = scanRepos(repos, io.now || Date.now(), o.activeRepos, o.inactiveRepos);
+    const deps = [];
+    const scanned = [];
+    let manifests = 0;
+    let read = 0;
+    await pool(sample, 4, async (repo) => {
+      const entry = { name: repo.name, active: repo.active, pushed_at: repo.pushed_at, files: 0, versions: {} };
+      for (const file of MANIFESTS_BY_LANGUAGE[repo.language]) {
+        try {
+          const text = await io.fetchText(`https://raw.githubusercontent.com/${repo.full_name}/${encodeURI(repo.default_branch || 'HEAD')}/${file}`);
+          if (text === null) continue;
+          entry.files++;
+          manifests++;
+          mergeVersions(entry.versions, detectVersions(file, text));
+          // Outdated-dependency share uses active repos only, so abandoned code doesn't dominate it.
+          if (repo.active) deps.push(...parseManifest(file, text));
+        } catch (e) {
+          if (e.name === 'AbortError') throw e;
+        }
+      }
+      scanned.push(entry);
+      read++;
+      progress(`Reading dependency files, ${read} of ${sample.length} repos`);
+    });
+
+    const unique = [...new Map(deps.map((d) => [dependencyKey(d), d])).values()].slice(0, o.maxLookups);
+    const latest = new Map();
+    let looked = 0;
+    let failed = 0;
+    let lastError = '';
+    await pool(unique, 8, async (dep) => {
+      const key = dependencyKey(dep);
+      try {
+        if (!io.latestCache.has(key)) {
+          io.latestCache.set(key, io.fetchJson(`https://api.deps.dev/v3/systems/${dep.system}/packages/${encodeURIComponent(dep.name)}`)
+            .then(latestFromDepsDev)
+            .catch((e) => { io.latestCache.delete(key); throw e; }));
+        }
+        latest.set(key, await io.latestCache.get(key));
+      } catch (e) {
+        if (e.name === 'AbortError') throw e;
+        failed++;
+        lastError = e.message;
+      }
+      looked++;
+      if (looked % 10 === 0 || looked === unique.length) progress(`Checking dependency versions, ${looked} of ${unique.length}`);
+    });
+    const order = new Map(sample.map((r, i) => [r.name, i]));
+    return {
+      reposSampled: sample.length,
+      activeSampled: sample.filter((r) => r.active).length,
+      manifests,
+      packages: unique.length,
+      ...summarizeDependencies(deps.filter((d) => latest.has(dependencyKey(d))), latest),
+      repos: scanned.sort((a, b) => order.get(a.name) - order.get(b.name)),
+      ...(unique.length && failed === unique.length ? { error: lastError } : {}),
+    };
+  }
+
   function nextPageUrl(linkHeader) {
     const m = /<([^>]+)>;\s*rel="next"/.exec(linkHeader || '');
     return m ? m[1] : null;
@@ -371,7 +532,10 @@
     toCSV,
     nextPageUrl,
     MANIFESTS_BY_LANGUAGE,
-    dependencyRepos,
+    scanRepos,
+    detectVersions,
+    mergeVersions,
+    scanDependencies,
     baseVersion,
     isOutdated,
     dependencyKey,

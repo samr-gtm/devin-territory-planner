@@ -5,10 +5,9 @@
   const S = window.TerritoryScoring;
   const API = 'https://api.github.com';
   const LANGUAGE_CONCURRENCY = 8;
-  const RAW = 'https://raw.githubusercontent.com';
-  const DEPS_DEV = 'https://api.deps.dev/v3/systems';
-  // Outdated-dependency signal: manifests from this many recently pushed repos, and at most this many package lookups per org.
-  const DEPENDENCY_REPOS = 10;
+  // Dependency scan: root files from this many recently pushed and inactive repos, and at most this many package lookups per org.
+  const DEPENDENCY_ACTIVE_REPOS = 20;
+  const DEPENDENCY_INACTIVE_REPOS = 10;
   const DEPENDENCY_LOOKUPS = 150;
   const $ = (id) => document.getElementById(id);
 
@@ -145,58 +144,15 @@
 
   // Latest version per package, shared across orgs and runs.
   const latestCache = new Map();
-  function latestVersion(dep, signal) {
-    const key = L.dependencyKey(dep);
-    if (!latestCache.has(key)) {
-      latestCache.set(key, fetchPublic(`${DEPS_DEV}/${dep.system}/packages/${encodeURIComponent(dep.name)}`, signal, 'json')
-        .then(L.latestFromDepsDev)
-        .catch((e) => { latestCache.delete(key); throw e; }));
-    }
-    return latestCache.get(key);
-  }
 
-  async function fetchDependencies(repos, signal, progress) {
-    const sample = L.dependencyRepos(repos, DEPENDENCY_REPOS);
-    const deps = [];
-    let manifests = 0;
-    let read = 0;
-    await pool(sample, 4, async (repo) => {
-      for (const file of L.MANIFESTS_BY_LANGUAGE[repo.language]) {
-        try {
-          const text = await fetchPublic(`${RAW}/${repo.full_name}/${encodeURI(repo.default_branch)}/${file}`, signal, 'text');
-          if (text !== null) { manifests++; deps.push(...L.parseManifest(file, text)); }
-        } catch (e) {
-          if (e.name === 'AbortError') throw e;
-        }
-      }
-      read++;
-      progress(`Reading dependency manifests, ${read} of ${sample.length} repos`);
-    });
-
-    const unique = [...new Map(deps.map((d) => [L.dependencyKey(d), d])).values()].slice(0, DEPENDENCY_LOOKUPS);
-    const latest = new Map();
-    let looked = 0;
-    let failed = 0;
-    let lastError = '';
-    await pool(unique, 8, async (dep) => {
-      try {
-        latest.set(L.dependencyKey(dep), await latestVersion(dep, signal));
-      } catch (e) {
-        if (e.name === 'AbortError') throw e;
-        failed++;
-        lastError = e.message;
-      }
-      looked++;
-      if (looked % 10 === 0 || looked === unique.length) progress(`Checking dependency versions, ${looked} of ${unique.length}`);
-    });
-    const summary = L.summarizeDependencies(deps.filter((d) => latest.has(L.dependencyKey(d))), latest);
-    return {
-      reposSampled: sample.length,
-      manifests,
-      packages: unique.length,
-      ...summary,
-      ...(unique.length && failed === unique.length ? { error: lastError } : {}),
-    };
+  function fetchDependencies(repos, signal, progress) {
+    return L.scanDependencies(repos, {
+      fetchText: (url) => fetchPublic(url, signal, 'text'),
+      fetchJson: (url) => fetchPublic(url, signal, 'json'),
+      latestCache,
+      progress,
+      now: Date.now(),
+    }, { activeRepos: DEPENDENCY_ACTIVE_REPOS, inactiveRepos: DEPENDENCY_INACTIVE_REPOS, maxLookups: DEPENDENCY_LOOKUPS });
   }
 
   async function fetchSignals(org, token, signal, progress) {
@@ -267,7 +223,7 @@
       dependencies = await fetchDependencies(langRepos, signal, progress);
     } catch (e) {
       if (e.name === 'AbortError') throw e;
-      dependencies = { reposSampled: 0, manifests: 0, packages: 0, checked: 0, outdated: 0, share: 0, examples: [], error: e.message };
+      dependencies = { reposSampled: 0, manifests: 0, packages: 0, checked: 0, outdated: 0, share: 0, examples: [], repos: [], error: e.message };
     }
 
     return {
@@ -568,9 +524,9 @@
         const d = r(row).dependencies;
         if (!d) return text('');
         if (d.error) return approx('—', `Dependencies could not be checked: ${d.error}`);
-        if (!d.checked) return approx('—', `No checkable dependencies in ${d.reposSampled} recent JavaScript/Python/Go/Java repos.`);
+        if (!d.checked) return approx('—', `No checkable dependencies in ${d.activeSampled} active JavaScript/Python/Go/Java/Ruby repos.`);
         const span = text(`${Math.round(d.share * 100)}%`);
-        span.title = `${d.outdated} of ${d.checked} declared dependencies are at least one major version behind, across ${d.manifests} manifests in ${d.reposSampled} recent repos.`;
+        span.title = `${d.outdated} of ${d.checked} declared dependencies are at least one major version behind, in ${d.activeSampled} recently pushed repos.`;
         return span;
       },
     },
@@ -666,6 +622,11 @@
     const head = document.createElement('p');
     head.textContent = `Tier ${row.score.tier}: ${row.score.tierReason}. ${row.score.play}: ${row.score.pitch}`;
     inner.append(head);
+    if (row.score.eolFindings.length) {
+      const eol = document.createElement('p');
+      eol.textContent = `End-of-life findings: ${row.score.eolFindings.join('; ')}.`;
+      inner.append(eol);
+    }
     const grid = document.createElement('div');
     grid.className = 'why-grid';
     ['Fit', 'Timing'].forEach((kind) => {
@@ -784,7 +745,7 @@
   function exportCSV() {
     updateScores();
     const header = ['company', 'github_org', 'tier', 'fit', 'timing', 'play', 'pitch', 'eng_headcount', 'hiring_engineers', 'recent_funding', 'public_repos',
-      'active_repos_90d', 'open_issues', 'open_issues_note', 'outdated_deps_share', 'deps_checked', 'stars', 'top_languages', 'languages_method', 'status', 'notes'];
+      'active_repos_90d', 'open_issues', 'open_issues_note', 'outdated_deps_share', 'deps_checked', 'eol_findings', 'stars', 'top_languages', 'languages_method', 'status', 'notes'];
     header.push('fit_reasons', 'timing_reasons');
     const byTier = (a, b) => a.score.tier - b.score.tier || b.score.combined - a.score.combined || a.id - b.id;
     const reasons = (score, kind) => score.reasons
@@ -799,6 +760,7 @@
         row.input.eng_headcount, row.input.hiring_engineers, row.input.recent_funding,
         res.publicRepos, res.activeRepos, res.openIssues, res.openIssuesIncomplete ? 'partial_search_result' : res.openIssuesIncludePrs ? 'includes_prs' : '',
         res.dependencies && res.dependencies.checked ? Math.round(res.dependencies.share * 100) / 100 : '', res.dependencies ? res.dependencies.checked : '',
+        (row.score.eolFindings || []).join('; '),
         res.stars, res.languages ? L.formatLanguages(res.languages) : '',
         row.result ? (res.languagesExact ? 'exact_bytes' : 'estimated_by_repo_size') : '',
         STATUS[row.status].label, row.input.notes,

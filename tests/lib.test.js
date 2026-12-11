@@ -150,13 +150,70 @@ test('parseManifest reads package.json, requirements.txt, pyproject.toml, go.mod
   ]);
 });
 
-test('dependencyRepos picks recent non-fork, non-archived repos with a supported language', () => {
-  const repo = (name, o) => ({ name, size: 10, fork: false, archived: false, language: 'JavaScript', pushed_at: '2026-01-01T00:00:00Z', ...o });
-  const picked = L.dependencyRepos([
-    repo('old', { pushed_at: '2019-01-01T00:00:00Z' }), repo('new', { pushed_at: '2026-06-01T00:00:00Z' }),
-    repo('fork', { fork: true }), repo('archived', { archived: true }), repo('rust', { language: 'Rust' }), repo('empty', { size: 0 }), repo('mid'),
-  ], 2);
-  assert.deepStrictEqual(picked.map((r) => r.name), ['new', 'mid']);
+test('scanRepos takes recent active repos, then the largest inactive ones', () => {
+  const now = Date.parse('2026-12-01T00:00:00Z');
+  const repo = (name, o) => ({ name, size: 10, fork: false, archived: false, language: 'JavaScript', pushed_at: '2026-11-01T00:00:00Z', ...o });
+  const picked = L.scanRepos([
+    repo('old-small', { pushed_at: '2019-01-01T00:00:00Z', size: 5 }), repo('old-big', { pushed_at: '2018-01-01T00:00:00Z', size: 900 }),
+    repo('new', { pushed_at: '2026-11-20T00:00:00Z' }), repo('mid'), repo('newest', { pushed_at: '2026-11-30T00:00:00Z' }),
+    repo('fork', { fork: true }), repo('archived', { archived: true }), repo('rust', { language: 'Rust' }), repo('empty', { size: 0 }),
+  ], now, 2, 1);
+  assert.deepStrictEqual(picked.map((r) => `${r.name}:${r.active}`), ['newest:true', 'new:true', 'old-big:false']);
+});
+
+test('detectVersions reads runtime and framework versions from root files', () => {
+  assert.deepStrictEqual(L.detectVersions('package.json', JSON.stringify({ engines: { node: '>=14.17' }, dependencies: { angular: '~1.5.8', react: '^15.6.2' } })),
+    { node: '14.17', angularjs: '1.5.8', react: '15.6.2' });
+  assert.deepStrictEqual(L.detectVersions('package.json', JSON.stringify({ dependencies: { '@angular/core': '^17.0.0' } })), {});
+  assert.deepStrictEqual(L.detectVersions('.nvmrc', 'v14.21.3\n'), { node: '14.21.3' });
+  assert.deepStrictEqual(L.detectVersions('.nvmrc', 'lts/hydrogen'), {});
+  assert.deepStrictEqual(L.detectVersions('.python-version', '3.7.12\n'), { python: '3.7.12' });
+  assert.deepStrictEqual(L.detectVersions('pyproject.toml', '[project]\nrequires-python = ">=3.8"\ndependencies = ["Django>=3.1"]\n'), { python: '3.8', django: '3.1' });
+  assert.deepStrictEqual(L.detectVersions('pyproject.toml', '[tool.poetry.dependencies]\npython = "^3.6"\n'), { python: '3.6' });
+  assert.deepStrictEqual(L.detectVersions('requirements.txt', 'django==2.2.28\n'), { django: '2.2.28' });
+  assert.deepStrictEqual(L.detectVersions('pom.xml', `<project>
+    <parent><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-parent</artifactId><version>2.7.18</version></parent>
+    <properties><java.version>1.8</java.version></properties></project>`), { java: '8', 'spring-boot': '2.7.18' });
+  assert.deepStrictEqual(L.detectVersions('pom.xml', `<project><build><plugins><plugin><artifactId>maven-compiler-plugin</artifactId>
+    <configuration><release>17</release></configuration></plugin></plugins></build></project>`), { java: '17' });
+  assert.deepStrictEqual(L.detectVersions('build.gradle', "plugins { id 'org.springframework.boot' version '2.3.4.RELEASE' }\nsourceCompatibility = '1.8'\n"),
+    { java: '8', 'spring-boot': '2.3.4' });
+  assert.deepStrictEqual(L.detectVersions('build.gradle.kts', 'plugins { id("org.springframework.boot") version "3.2.0" }\njava { toolchain { languageVersion.set(JavaLanguageVersion.of(21)) } }\n'),
+    { java: '21', 'spring-boot': '3.2.0' });
+  const lock = 'GEM\n  remote: https://rubygems.org/\n  specs:\n    actionpack (5.2.8)\n      rack (~> 2.0)\n    rails (5.2.8)\n    rack (2.2.4)\n\nDEPENDENCIES\n  rails (~> 5.2)\n  rack\n\nBUNDLED WITH\n   2.3.7\n';
+  assert.deepStrictEqual(L.detectVersions('Gemfile.lock', lock), { rails: '5.2.8' });
+  assert.deepStrictEqual(L.parseManifest('Gemfile.lock', lock), [{ system: 'rubygems', name: 'rails', version: '5.2.8' }, { system: 'rubygems', name: 'rack', version: '2.2.4' }]);
+  assert.deepStrictEqual(L.mergeVersions({ node: '16' }, { node: '14.2', react: '17' }), { node: '14.2', react: '17' });
+});
+
+test('scanDependencies reads files per repo, checks active repos\' dependencies, and skips unreadable files', async () => {
+  const now = Date.parse('2026-12-01T00:00:00Z');
+  const repo = (name, o) => ({ name, full_name: `acme/${name}`, default_branch: 'main', size: 10, fork: false, language: 'JavaScript', pushed_at: '2026-11-20T00:00:00Z', ...o });
+  const files = {
+    'acme/web/main/package.json': JSON.stringify({ engines: { node: '14' }, dependencies: { react: '^15.0.0', lodash: '^4.0.0' } }),
+    'acme/web/main/.nvmrc': '16',
+    'acme/legacy/main/package.json': JSON.stringify({ dependencies: { angular: '1.4.0' } }),
+  };
+  const io = {
+    now,
+    latestCache: new Map(),
+    fetchText: async (url) => {
+      if (url.includes('/broken/')) throw new Error('raw.githubusercontent.com returned 500');
+      return files[url.replace('https://raw.githubusercontent.com/', '')] ?? null;
+    },
+    fetchJson: async (url) => ({ versions: [{ versionKey: { version: url.endsWith('/react') ? '19.0.0' : '4.17.21' }, isDefault: true }] }),
+  };
+  const scan = await L.scanDependencies([repo('web'), repo('broken'), repo('legacy', { pushed_at: '2018-01-01T00:00:00Z' })], io);
+  assert.deepStrictEqual(scan.repos, [
+    { name: 'web', active: true, pushed_at: '2026-11-20T00:00:00Z', files: 2, versions: { node: '14', react: '15.0.0' } },
+    { name: 'broken', active: true, pushed_at: '2026-11-20T00:00:00Z', files: 0, versions: {} },
+    { name: 'legacy', active: false, pushed_at: '2018-01-01T00:00:00Z', files: 1, versions: { angularjs: '1.4.0' } },
+  ]);
+  assert.strictEqual(scan.reposSampled, 3);
+  assert.strictEqual(scan.activeSampled, 2);
+  assert.strictEqual(scan.checked, 2);
+  assert.strictEqual(scan.outdated, 1);
+  assert.strictEqual(scan.error, undefined);
 });
 
 test('summarizeDependencies counts only checkable declarations and lists the furthest behind', () => {
