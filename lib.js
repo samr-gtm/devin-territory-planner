@@ -360,7 +360,34 @@
 
   // Lowest runtime/framework versions a root file declares, keyed by tech (node, python, java, angularjs, react,
   // django, rails, spring-boot). Matched against SCORING_CONFIG.endOfLife at scoring time.
-  function detectVersions(filename, text) {
+  // Remove // and /* */ comments outside '...' and "..." strings (Groovy/Kotlin build scripts).
+function stripCodeComments(src) {
+  let out = '';
+  let quote = null;
+  for (let i = 0; i < src.length; i++) {
+    const c = src[i];
+    if (quote) {
+      out += c;
+      if (c === '\\') out += src[++i] || '';
+      else if (c === quote || c === '\n') quote = null;
+    } else if (c === '"' || c === "'") {
+      quote = c;
+      out += c;
+    } else if (c === '/' && src[i + 1] === '/') {
+      while (i < src.length && src[i] !== '\n') i++;
+      out += '\n';
+    } else if (c === '/' && src[i + 1] === '*') {
+      const end = src.indexOf('*/', i + 2);
+      i = end < 0 ? src.length : end + 1;
+      out += ' ';
+    } else {
+      out += c;
+    }
+  }
+  return out;
+}
+
+function detectVersions(filename, text) {
     const src = String(text || '');
     const out = {};
     const set = (tech, v) => { if (v) out[tech] = v; };
@@ -398,7 +425,7 @@
       const bootDep = parseManifest(filename, src).find((d) => d.name.startsWith('org.springframework.boot:'));
       set('spring-boot', boot || (bom && baseVersion(bom[1].replace(/\$\{([^}]+)\}/, (all, k) => prop(k) || all))) || (bootDep && bootDep.version));
     } else if (filename === 'build.gradle' || filename === 'build.gradle.kts') {
-      const gradle = src.replace(/(^|\s)\/\*[\s\S]*?\*\//g, '$1').replace(/(^|\s)\/\/.*$/gm, '$1');
+      const gradle = stripCodeComments(src);
       set('java', javaVersion(firstMatch(gradle, [
         /JavaLanguageVersion\.of\(\s*(\d+)\s*\)/,
         /(?:source|target)Compatibility\s*=?\s*(?:JavaVersion\.VERSION_|["'])?(1[._]\d+|\d+)/,
