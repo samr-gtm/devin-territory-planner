@@ -192,6 +192,8 @@ test('detectVersions reads runtime and framework versions from root files', () =
   assert.deepStrictEqual(L.detectVersions('pom.xml', `<project><properties><maven.compiler.release>\${release.from.profile}</maven.compiler.release><maven.compiler.source>1.8</maven.compiler.source></properties></project>`), {});
   assert.deepStrictEqual(L.detectVersions('pom.xml', `<project><properties><maven.compiler.release>\${x}</maven.compiler.release></properties>
     <build><plugins><plugin><artifactId>maven-compiler-plugin</artifactId><configuration><release>8</release></configuration></plugin></plugins></build></project>`), { java: '8' });
+  assert.deepStrictEqual(L.detectVersions('pom.xml', `<project><properties><jdk>1.8</jdk></properties>
+    <build><plugins><plugin><artifactId>maven-compiler-plugin</artifactId><configuration><release>\${jdk}</release></configuration></plugin></plugins></build></project>`), { java: '8' });
   assert.deepStrictEqual(L.detectVersions('pom.xml', `<project><properties><java.version>\${y}</java.version><maven.compiler.source>1.8</maven.compiler.source></properties></project>`), { java: '8' });
   assert.deepStrictEqual(L.detectVersions('build.gradle', "plugins { id 'org.springframework.boot' version '2.3.4.RELEASE' }\nsourceCompatibility = '1.8'\n"),
     { java: '8', 'spring-boot': '2.3.4' });

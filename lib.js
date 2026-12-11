@@ -410,11 +410,12 @@ function detectVersions(filename, text) {
     } else if (filename === 'pom.xml') {
       const pom = src.replace(/<!--[\s\S]*?-->/g, '');
       const props = /<properties>([\s\S]*?)<\/properties>/.exec(pom);
+      const resolve = (v) => v && v.replace(/\$\{([^}]+)\}/g, (all, a) => rawProp(a) || all);
       const rawProp = (k) => { const m = props && new RegExp(`<${k.replace(/\./g, '\\.')}>\\s*([^<\\s]+)\\s*</`).exec(props[1]); return m ? m[1] : null; };
       // Resolve one level of ${alias}, e.g. <maven.compiler.release>${java.version}</maven.compiler.release>.
-      const prop = (k) => { const v = rawProp(k); return v && v.replace(/\$\{([^}]+)\}/g, (all, a) => rawProp(a) || all); };
+      const prop = (k) => resolve(rawProp(k));
       const isJava = (v) => v && /^(1\.\d+|\d+)$/.test(v);
-      const tag = (t) => firstMatch(pom, [new RegExp(`<${t}>\\s*([^<\\s]+)\\s*</${t}>`)]);
+      const tag = (t) => resolve(firstMatch(pom, [new RegExp(`<${t}>\\s*([^<\\s]+)\\s*</${t}>`)]));
       // Maven uses release over source/target. A declared release we can't resolve means unknown, not a fallback to source.
       const releases = [tag('release'), prop('maven.compiler.release')].filter(Boolean);
       const sources = [prop('java.version'), prop('maven.compiler.source'), tag('source'), prop('maven.compiler.target')];
