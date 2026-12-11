@@ -383,10 +383,13 @@
     } else if (filename === 'pom.xml') {
       const pom = src.replace(/<!--[\s\S]*?-->/g, '');
       const props = /<properties>([\s\S]*?)<\/properties>/.exec(pom);
-      const prop = (k) => { const m = props && new RegExp(`<${k.replace(/\./g, '\\.')}>\\s*([^<\\s]+)\\s*</`).exec(props[1]); return m ? m[1] : null; };
-      const java = prop('maven.compiler.release') || prop('java.version') || prop('maven.compiler.source') || prop('maven.compiler.target')
-        || firstMatch(pom, [/<(?:release|source)>\s*(1\.\d+|\d+)\s*<\//]);
-      if (java && /^(1\.\d+|\d+)$/.test(java)) set('java', javaVersion(java));
+      const rawProp = (k) => { const m = props && new RegExp(`<${k.replace(/\./g, '\\.')}>\\s*([^<\\s]+)\\s*</`).exec(props[1]); return m ? m[1] : null; };
+      // Resolve one level of ${alias}, e.g. <maven.compiler.release>${java.version}</maven.compiler.release>.
+      const prop = (k) => { const v = rawProp(k); return v && v.replace(/\$\{([^}]+)\}/g, (all, a) => rawProp(a) || all); };
+      const isJava = (v) => v && /^(1\.\d+|\d+)$/.test(v);
+      const java = [prop('maven.compiler.release'), prop('java.version'), prop('maven.compiler.source'), prop('maven.compiler.target'),
+        firstMatch(pom, [/<(?:release|source)>\s*(1\.\d+|\d+)\s*<\//])].find(isJava);
+      if (java) set('java', javaVersion(java));
       const parent = /<parent>([\s\S]*?)<\/parent>/.exec(pom);
       const boot = parent && /spring-boot-starter-parent/.test(parent[1]) ? baseVersion((/<version>\s*([^<]+?)\s*<\/version>/.exec(parent[1]) || [])[1]) : null;
       // Spring Boot is often pinned through the spring-boot-dependencies BOM in <dependencyManagement>.
