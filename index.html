@@ -58,7 +58,7 @@
         <span>Personal access token</span>
         <input type="password" id="token" autocomplete="off" spellcheck="false" placeholder="ghp_… or github_pat_…">
       </label>
-      <p class="hint">Without a token GitHub allows 60 requests per hour from your IP, enough for roughly 10 mid-size orgs, and languages are estimated. With a token the limit is 5,000 per hour and languages use exact byte counts. The token stays in this page's memory only: it is never saved, logged or sent anywhere except api.github.com, and it is gone when you reload. A token with no scopes is enough.</p>
+      <p class="hint">Without a token GitHub allows 60 requests per hour from your IP, enough for roughly 10 mid-size orgs, and languages are estimated. With a token the limit is 5,000 per hour and languages use exact byte counts. The token stays in this page's memory only: it is never saved, logged or sent anywhere except api.github.com, and it is gone when you reload. The outdated-dependency check reads manifests from raw.githubusercontent.com and looks up package versions on deps.dev, without the token. A token with no scopes is enough.</p>
       <p id="rate-status" class="rate" aria-live="polite"></p>
     </section>
 
@@ -79,7 +79,7 @@
         </table>
       </div>
       <p class="hint">Sorted by tier, then Fit + Timing. Fit (0–10) scores engineering scale, legacy languages and issue backlog; Timing (0–10) scores hiring, funding and recent activity. Tier 1: Fit ≥ 7 and Timing ≥ 6; Tier 2: either; Tier 3: neither. Click ▸ to see why a row scored as it did. Weights are in <code>scoring.js</code>.</p>
-      <p class="hint">Open issues excludes pull requests. Active repos were pushed to in the last 90 days. Stars and active repos cover all public repos; languages skip forks and empty repos. Click a column header to sort.</p>
+      <p class="hint">Open issues excludes pull requests. Active repos were pushed to in the last 90 days. Stars and active repos cover all public repos; languages skip forks and empty repos. Outdated deps samples manifests from the 10 most recently pushed repos. Click a column header to sort.</p>
     </section>
   </main>
 

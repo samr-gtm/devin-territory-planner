@@ -89,3 +89,88 @@ test('toCSV escapes and nextPageUrl reads Link headers', () => {
   assert.strictEqual(L.nextPageUrl(link), 'https://api.github.com/x?page=2');
   assert.strictEqual(L.nextPageUrl(null), null);
 });
+
+test('baseVersion pins the lowest allowed version and rejects open ranges', () => {
+  assert.strictEqual(L.baseVersion('^1.2.3'), '1.2.3');
+  assert.strictEqual(L.baseVersion('~0.4'), '0.4');
+  assert.strictEqual(L.baseVersion('>=2,<3'), '2');
+  assert.strictEqual(L.baseVersion('==1.11.29'), '1.11.29');
+  assert.strictEqual(L.baseVersion('v1.9.1'), '1.9.1');
+  for (const spec of ['*', 'latest', '<3', 'github:user/repo', 'file:../x', 'workspace:^1', 'npm:foo@1', '']) assert.strictEqual(L.baseVersion(spec), null, spec);
+});
+
+test('isOutdated means a newer major, or a newer minor on 0.x', () => {
+  assert.strictEqual(L.isOutdated('3.10.1', '4.17.21'), true);
+  assert.strictEqual(L.isOutdated('4.1', '4.17.21'), false);
+  assert.strictEqual(L.isOutdated('0.4.0', '0.5.1'), true);
+  assert.strictEqual(L.isOutdated('0.5', '0.5.9'), false);
+  assert.strictEqual(L.isOutdated('5.0.0', '4.0.0'), false);
+  assert.strictEqual(L.isOutdated('abc', '1.0.0'), null);
+});
+
+test('parseManifest reads package.json, requirements.txt, pyproject.toml, go.mod and pom.xml', () => {
+  assert.deepStrictEqual(L.parseManifest('package.json', JSON.stringify({
+    dependencies: { react: '^16.8.0', local: 'file:../x', any: '*' }, devDependencies: { jest: '~24.9.0', react: '^16.8.0' },
+  })), [{ system: 'npm', name: 'react', version: '16.8.0' }, { system: 'npm', name: 'jest', version: '24.9.0' }]);
+  assert.deepStrictEqual(L.parseManifest('package.json', '{ not json'), []);
+
+  assert.deepStrictEqual(L.parseManifest('requirements.txt', [
+    '# pinned', 'Django==1.11.29', 'requests[socks] >= 2.0 ; python_version > "3"', 'flask', '-r base.txt',
+    'git+https://github.com/x/y.git#egg=y', 'Typing_Extensions~=3.7  # inline',
+  ].join('\r\n')), [
+    { system: 'pypi', name: 'django', version: '1.11.29' },
+    { system: 'pypi', name: 'requests', version: '2.0' },
+    { system: 'pypi', name: 'typing-extensions', version: '3.7' },
+  ]);
+
+  assert.deepStrictEqual(L.parseManifest('pyproject.toml', [
+    '[project]', 'name = "x"', 'dependencies = [', '  "numpy>=1.16",', '  "pandas[excel] ==0.25.3", # old', ']',
+    '[project.optional-dependencies]', 'dev = ["pytest>=4.6"]',
+    '[tool.poetry.dependencies]', 'python = "^3.8"', 'click = "^7.0"', 'attrs = { version = "^19.3", optional = true }',
+  ].join('\n')).map((d) => `${d.name}@${d.version}`), ['numpy@1.16', 'pandas@0.25.3', 'pytest@4.6', 'click@7.0', 'attrs@19.3']);
+
+  assert.deepStrictEqual(L.parseManifest('go.mod', [
+    'module example.com/x', 'go 1.16', 'require github.com/pkg/errors v0.8.1',
+    'require (', '\tgithub.com/gin-gonic/gin v1.6.3', '\tgolang.org/x/sys v0.0.0-2020 // indirect', ')',
+  ].join('\n')), [
+    { system: 'go', name: 'github.com/pkg/errors', version: '0.8.1' },
+    { system: 'go', name: 'github.com/gin-gonic/gin', version: '1.6.3' },
+  ]);
+
+  assert.deepStrictEqual(L.parseManifest('pom.xml', `<project>
+    <properties><spring.version>4.3.30.RELEASE</spring.version></properties>
+    <dependencies>
+      <dependency><groupId>org.springframework</groupId><artifactId>spring-core</artifactId><version>\${spring.version}</version></dependency>
+      <dependency><groupId>junit</groupId><artifactId>junit</artifactId><version>4.12</version><scope>test</scope></dependency>
+      <dependency><groupId>a</groupId><artifactId>managed</artifactId></dependency>
+      <dependency><groupId>a</groupId><artifactId>unknown</artifactId><version>\${missing}</version></dependency>
+    </dependencies></project>`), [
+    { system: 'maven', name: 'org.springframework:spring-core', version: '4.3.30' },
+    { system: 'maven', name: 'junit:junit', version: '4.12' },
+  ]);
+});
+
+test('dependencyRepos picks recent non-fork, non-archived repos with a supported language', () => {
+  const repo = (name, o) => ({ name, size: 10, fork: false, archived: false, language: 'JavaScript', pushed_at: '2026-01-01T00:00:00Z', ...o });
+  const picked = L.dependencyRepos([
+    repo('old', { pushed_at: '2019-01-01T00:00:00Z' }), repo('new', { pushed_at: '2026-06-01T00:00:00Z' }),
+    repo('fork', { fork: true }), repo('archived', { archived: true }), repo('rust', { language: 'Rust' }), repo('empty', { size: 0 }), repo('mid'),
+  ], 2);
+  assert.deepStrictEqual(picked.map((r) => r.name), ['new', 'mid']);
+});
+
+test('summarizeDependencies counts only checkable declarations and lists the furthest behind', () => {
+  const deps = [
+    { system: 'npm', name: 'lodash', version: '3.10.1' }, { system: 'npm', name: 'lodash', version: '3.0.0' },
+    { system: 'npm', name: 'react', version: '16.8.0' }, { system: 'npm', name: 'left-pad', version: '1.0.0' },
+    { system: 'npm', name: 'gone', version: '1.0.0' },
+  ];
+  const latest = new Map([['npm:lodash', '4.17.21'], ['npm:react', '19.3.1'], ['npm:left-pad', '1.3.0'], ['npm:gone', null]]);
+  assert.deepStrictEqual(L.summarizeDependencies(deps, latest), {
+    checked: 4, outdated: 3, share: 0.75,
+    examples: [{ name: 'react', current: '16.8.0', latest: '19.3.1' }, { name: 'lodash', current: '3.10.1', latest: '4.17.21' }],
+  });
+  assert.strictEqual(L.latestFromDepsDev({ versions: [{ versionKey: { version: '1.0.0' } }, { versionKey: { version: '2.0.0' }, isDefault: true }] }), '2.0.0');
+  assert.strictEqual(L.latestFromDepsDev({}), null);
+  assert.strictEqual(L.latestFromDepsDev({ versions: [{ versionKey: { version: 'v1.12.0' }, isDefault: true }] }), '1.12.0');
+});

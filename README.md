@@ -15,6 +15,7 @@ One row per company with your input columns plus:
 | Public repos | `public_repos` on the org or user profile |
 | Active repos (90d) | Public repos whose `pushed_at` is within the last 90 days |
 | Open issues | Search API count of `is:issue is:open is:public` across the org (pull requests excluded). If GitHub reports the search as incomplete, the value is shown as `≥ N`. If the search API is unavailable, falls back to the sum of `open_issues_count`, which includes PRs, and marks the value with `*` |
+| Outdated deps | Share of declared dependencies at least one major version behind the latest release (see below) |
 | Stars | Sum of `stargazers_count` across all public repos |
 | Top languages | Top 5 languages by bytes across non-fork, non-empty repos, with share of total |
 | Status | Done, not found, rate limited, error, with details |
@@ -25,6 +26,21 @@ One row per company with your input columns plus:
 
 - **With a token**, the app calls `/repos/{owner}/{repo}/languages` for every non-fork repo and sums the bytes (exact).
 - **Without a token**, that would cost one request per repo, which the 60 requests/hour unauthenticated limit can't cover. Instead the app estimates using each repo's primary language weighted by repo size. Estimated values are shown in grey with a `≈` prefix. Adding a token afterwards enables **Fetch exact languages**, which refetches those rows.
+
+### Outdated dependencies
+
+For each org the app takes the 10 most recently pushed non-fork, non-archived repos whose main language it can read, and fetches their root manifest from `raw.githubusercontent.com`:
+
+| Language | Manifests |
+| --- | --- |
+| JavaScript, TypeScript, Vue, Svelte | `package.json` (`dependencies` and `devDependencies`) |
+| Python | `requirements.txt`, `pyproject.toml` (PEP 621 and Poetry) |
+| Go | `go.mod` (direct requirements only) |
+| Java, Kotlin, Scala, Groovy | `pom.xml` (`${property}` versions resolved from `<properties>`) |
+
+Each dependency's pinned or minimum version (`^1.2.3` → 1.2.3, `>=2` → 2) is compared to the latest release from [deps.dev](https://deps.dev). A dependency counts as outdated if a newer major version exists, or a newer minor while it is on 0.x. Up to 150 distinct packages are looked up per org, and lookups are cached across orgs. Unpinned specs (`*`, git URLs, Maven versions inherited from a parent POM), Gradle builds and manifests outside the repo root are skipped. Go modules that moved to a `/vN` path are not flagged.
+
+These requests do not use GitHub API quota and never carry your token. Package names from public manifests are sent to deps.dev.
 
 ## Scoring
 
@@ -38,7 +54,7 @@ All weights and thresholds are in the `SCORING_CONFIG` object at the top of [`sc
 |---|---|---|
 | Engineering scale | 4 | Public repos (2) and `eng_headcount` (2), log-scaled, full at 500 repos / 2,000 engineers. If headcount is blank, repos carry all 4 points |
 | Legacy and migration | 4 | Share of code in weighted legacy languages (Java, COBOL, PHP, Perl, VB, Fortran, …), full at 40% (2.5). Python repos last pushed before 2020, as a proxy for Python 2 (0.5). AngularJS repos matched by name, description or topic (0.5). Repos over 100 MB in a legacy language (1). Capped at 4 |
-| Tech debt | 2 | Open issues per public repo, full at 15 |
+| Tech debt | 2 | Open issues per public repo, full at 15 (1). Share of dependencies a major version behind, full at 50% (1). Needs at least 10 checked dependencies; otherwise 0 points, with the reason shown |
 
 **Timing (0–10): is there a reason to reach out now?**
 
@@ -56,7 +72,7 @@ All weights and thresholds are in the `SCORING_CONFIG` object at the top of [`sc
 |---|---|---|
 | Migration play | Legacy and migration | e.g. "Java-heavy, high issue backlog → lead with Devin for version upgrades and migrations." |
 | Capacity play | Hiring + funding | "hiring engineers + recent funding → lead with Devin as added engineering capacity." |
-| Tech debt play | Tech debt | "high open issues (12 per repo) → lead with backlog burn-down." |
+| Tech debt play | Tech debt | "high open issues (12 per repo) → lead with backlog burn-down." or "60% of dependencies a major version behind → lead with Devin for dependency upgrades." |
 | Velocity play | Recent activity | "184 repos pushed in 90 days → lead with Devin to keep many active codebases moving." |
 | Nurture | Nothing strong | "no strong signal yet → monitor; revisit when hiring or funding changes." |
 
@@ -95,9 +111,9 @@ Rows without a `github_org` are skipped, and invalid values are blanked; each on
 | Search API | 10 requests/minute | 30 requests/minute |
 | Languages | Estimated | Exact bytes |
 
-Cost per org is 1 profile request + 1 request per 100 repos, plus 1 per non-fork repo for exact languages when a token is set, plus 1 search request. Large orgs (1,000+ repos) need a token.
+Cost per org is 1 profile request + 1 request per 100 repos, plus 1 per non-fork repo for exact languages when a token is set, plus 1 search request. Large orgs (1,000+ repos) need a token. The dependency check adds up to 20 `raw.githubusercontent.com` and 150 deps.dev requests per org, which do not count against these limits.
 
-A classic token with no scopes, or a fine-grained token with public repository read access, is enough. The token is held in a JavaScript variable only: it is never written to localStorage, cookies or the URL, never logged, and only sent to `api.github.com`. Reloading the page clears it.
+A classic token with no scopes, or a fine-grained token with public repository read access, is enough. The token is held in a JavaScript variable only: it is never written to localStorage, cookies or the URL, never logged, and only sent to `api.github.com` (not to `raw.githubusercontent.com` or deps.dev). Reloading the page clears it.
 
 When a limit is hit, the run stops, finished rows are kept, and the remaining rows show **Rate limited** with the reset time. Click **Fetch remaining** after the reset or after adding a token to continue; finished orgs are not fetched again. Search limits reset every minute, so the app waits those out automatically. The current remaining budget is shown under the token field.
 

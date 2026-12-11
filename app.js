@@ -5,6 +5,11 @@
   const S = window.TerritoryScoring;
   const API = 'https://api.github.com';
   const LANGUAGE_CONCURRENCY = 8;
+  const RAW = 'https://raw.githubusercontent.com';
+  const DEPS_DEV = 'https://api.deps.dev/v3/systems';
+  // Outdated-dependency signal: manifests from this many recently pushed repos, and at most this many package lookups per org.
+  const DEPENDENCY_REPOS = 10;
+  const DEPENDENCY_LOOKUPS = 150;
   const $ = (id) => document.getElementById(id);
 
   const els = {
@@ -121,6 +126,79 @@
     throw new ApiError('rate_limit', 'Search rate limit', { resource: 'search' });
   }
 
+  // ---------- Dependencies (raw.githubusercontent.com + deps.dev) ----------
+
+  // Plain GET that never carries the GitHub token. 404 -> null.
+  async function fetchPublic(url, signal, as) {
+    const host = new URL(url).host;
+    let res;
+    try {
+      res = await fetch(url, { signal });
+    } catch (e) {
+      if (e.name === 'AbortError') throw e;
+      throw new Error(`could not reach ${host}`);
+    }
+    if (res.status === 404) return null;
+    if (!res.ok) throw new Error(`${host} returned ${res.status}`);
+    return as === 'json' ? res.json() : res.text();
+  }
+
+  // Latest version per package, shared across orgs and runs.
+  const latestCache = new Map();
+  function latestVersion(dep, signal) {
+    const key = L.dependencyKey(dep);
+    if (!latestCache.has(key)) {
+      latestCache.set(key, fetchPublic(`${DEPS_DEV}/${dep.system}/packages/${encodeURIComponent(dep.name)}`, signal, 'json')
+        .then(L.latestFromDepsDev)
+        .catch((e) => { latestCache.delete(key); throw e; }));
+    }
+    return latestCache.get(key);
+  }
+
+  async function fetchDependencies(repos, signal, progress) {
+    const sample = L.dependencyRepos(repos, DEPENDENCY_REPOS);
+    const deps = [];
+    let manifests = 0;
+    let read = 0;
+    await pool(sample, 4, async (repo) => {
+      for (const file of L.MANIFESTS_BY_LANGUAGE[repo.language]) {
+        try {
+          const text = await fetchPublic(`${RAW}/${repo.full_name}/${encodeURI(repo.default_branch)}/${file}`, signal, 'text');
+          if (text !== null) { manifests++; deps.push(...L.parseManifest(file, text)); }
+        } catch (e) {
+          if (e.name === 'AbortError') throw e;
+        }
+      }
+      read++;
+      progress(`Reading dependency manifests, ${read} of ${sample.length} repos`);
+    });
+
+    const unique = [...new Map(deps.map((d) => [L.dependencyKey(d), d])).values()].slice(0, DEPENDENCY_LOOKUPS);
+    const latest = new Map();
+    let looked = 0;
+    let failed = 0;
+    let lastError = '';
+    await pool(unique, 8, async (dep) => {
+      try {
+        latest.set(L.dependencyKey(dep), await latestVersion(dep, signal));
+      } catch (e) {
+        if (e.name === 'AbortError') throw e;
+        failed++;
+        lastError = e.message;
+      }
+      looked++;
+      if (looked % 10 === 0 || looked === unique.length) progress(`Checking dependency versions, ${looked} of ${unique.length}`);
+    });
+    const summary = L.summarizeDependencies(deps.filter((d) => latest.has(L.dependencyKey(d))), latest);
+    return {
+      reposSampled: sample.length,
+      manifests,
+      packages: unique.length,
+      ...summary,
+      ...(unique.length && failed === unique.length ? { error: lastError } : {}),
+    };
+  }
+
   async function fetchSignals(org, token, signal, progress) {
     progress('Looking up account');
     let profile;
@@ -183,6 +261,15 @@
       openIssuesIncludePrs = true;
     }
 
+    progress('Checking dependencies');
+    let dependencies;
+    try {
+      dependencies = await fetchDependencies(langRepos, signal, progress);
+    } catch (e) {
+      if (e.name === 'AbortError') throw e;
+      dependencies = { reposSampled: 0, manifests: 0, packages: 0, checked: 0, outdated: 0, share: 0, examples: [], error: e.message };
+    }
+
     return {
       login: profile.login,
       type: profile.type,
@@ -199,6 +286,7 @@
       repoFacts: langRepos.map((x) => ({
         name: x.name, description: x.description, topics: x.topics, language: x.language, size: x.size, pushed_at: x.pushed_at,
       })),
+      dependencies,
       languageRepoCount: langRepos.length,
       languageSkipped,
       fetchedAt: new Date(),
@@ -473,6 +561,19 @@
         return approx(`${num(r(row).openIssues)}*`, 'Search API unavailable, so this is the repos\' open_issues_count, which includes open pull requests.');
       },
     },
+    {
+      key: 'outdatedDeps', label: 'Outdated deps', num: true,
+      value: (row) => (r(row).dependencies && r(row).dependencies.checked ? r(row).dependencies.share : null),
+      cell: (row) => {
+        const d = r(row).dependencies;
+        if (!d) return text('');
+        if (d.error) return approx('—', `Dependencies could not be checked: ${d.error}`);
+        if (!d.checked) return approx('—', `No checkable dependencies in ${d.reposSampled} recent JavaScript/Python/Go/Java repos.`);
+        const span = text(`${Math.round(d.share * 100)}%`);
+        span.title = `${d.outdated} of ${d.checked} declared dependencies are at least one major version behind, across ${d.manifests} manifests in ${d.reposSampled} recent repos.`;
+        return span;
+      },
+    },
     { key: 'stars', label: 'Stars', num: true, value: (row) => r(row).stars, cell: (row) => text(num(r(row).stars)) },
     {
       key: 'languages', label: 'Top languages', cls: 'langs',
@@ -683,7 +784,7 @@
   function exportCSV() {
     updateScores();
     const header = ['company', 'github_org', 'tier', 'fit', 'timing', 'play', 'pitch', 'eng_headcount', 'hiring_engineers', 'recent_funding', 'public_repos',
-      'active_repos_90d', 'open_issues', 'open_issues_note', 'stars', 'top_languages', 'languages_method', 'status', 'notes'];
+      'active_repos_90d', 'open_issues', 'open_issues_note', 'outdated_deps_share', 'deps_checked', 'stars', 'top_languages', 'languages_method', 'status', 'notes'];
     header.push('fit_reasons', 'timing_reasons');
     const byTier = (a, b) => a.score.tier - b.score.tier || b.score.combined - a.score.combined || a.id - b.id;
     const reasons = (score, kind) => score.reasons
@@ -697,6 +798,7 @@
         row.score ? row.score.play : '', row.score ? row.score.pitch : '',
         row.input.eng_headcount, row.input.hiring_engineers, row.input.recent_funding,
         res.publicRepos, res.activeRepos, res.openIssues, res.openIssuesIncomplete ? 'partial_search_result' : res.openIssuesIncludePrs ? 'includes_prs' : '',
+        res.dependencies && res.dependencies.checked ? Math.round(res.dependencies.share * 100) / 100 : '', res.dependencies ? res.dependencies.checked : '',
         res.stars, res.languages ? L.formatLanguages(res.languages) : '',
         row.result ? (res.languagesExact ? 'exact_bytes' : 'estimated_by_repo_size') : '',
         STATUS[row.status].label, row.input.notes,

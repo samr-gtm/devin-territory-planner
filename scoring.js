@@ -35,7 +35,10 @@ const SCORING_CONFIG = {
     },
     techDebt: {
       maxPoints: 2,
-      fullAtIssuesPerRepo: 15,
+      openIssues: { points: 1, fullAtIssuesPerRepo: 15 },
+      // Share of declared dependencies at least one major version behind the latest release
+      // (sampled from the most recently pushed repos). Below minChecked dependencies, no points.
+      outdatedDeps: { points: 1, fullAtShare: 0.5, minChecked: 10 },
     },
   },
 
@@ -135,14 +138,31 @@ const SCORING_CONFIG = {
     legacy = Math.min(legacy, L.maxPoints);
 
     // Tech debt
+    const T = fit.techDebt;
     const perRepo = result.publicRepos ? result.openIssues / result.publicRepos : 0;
-    const debt = add('Tech debt', fit.techDebt.maxPoints * linear(perRepo, fit.techDebt.fullAtIssuesPerRepo), fit.techDebt.maxPoints,
-      `${fmt(perRepo)} open issues per repo (full at ${fmt(fit.techDebt.fullAtIssuesPerRepo)})`);
+    const issuesDebt = add('Tech debt', T.openIssues.points * linear(perRepo, T.openIssues.fullAtIssuesPerRepo), T.openIssues.points,
+      `${fmt(perRepo)} open issues per repo (full at ${fmt(T.openIssues.fullAtIssuesPerRepo)})`);
+    const deps = result.dependencies;
+    let depsDebt = 0;
+    if (deps && deps.checked >= T.outdatedDeps.minChecked) {
+      const eg = deps.examples.length ? `; e.g. ${deps.examples.map((e) => `${e.name} ${e.current} → ${e.latest}`).join(', ')}` : '';
+      depsDebt = add('Tech debt', T.outdatedDeps.points * linear(deps.share, T.outdatedDeps.fullAtShare), T.outdatedDeps.points,
+        `${pct(deps.share)} of ${fmt(deps.checked)} dependencies ≥1 major version behind across ${deps.reposSampled} recent repo${deps.reposSampled === 1 ? '' : 's'} (full at ${pct(T.outdatedDeps.fullAtShare)})${eg}`);
+    } else {
+      const repos = deps ? `${deps.reposSampled} recent repo${deps.reposSampled === 1 ? '' : 's'}` : '';
+      const why = !deps ? 'not checked'
+        : deps.error ? `could not be checked (${deps.error})`
+          : !deps.reposSampled ? 'not checked: no recent JavaScript, Python, Go or Java repos'
+            : !deps.manifests ? `not checked: no root manifests in ${repos}`
+              : `only ${deps.checked} could be checked in ${repos}, below ${T.outdatedDeps.minChecked}`;
+      reasons.push({ score: 'Fit', group: 'Tech debt', points: null, max: null, detail: `Outdated dependencies ${why}` });
+    }
+    const debt = Math.min(issuesDebt + depsDebt, T.maxPoints);
 
     return {
       total: Math.min(10, scale + legacy + debt),
-      parts: { scale, legacy, debt },
-      facts: { perRepo, topLegacy: legacyLangs[0] || null, py2, ng, large: large.length },
+      parts: { scale, legacy, debt, issuesDebt, depsDebt },
+      facts: { perRepo, outdatedShare: depsDebt ? deps.share : null, topLegacy: legacyLangs[0] || null, py2, ng, large: large.length },
     };
   }
 
@@ -180,7 +200,7 @@ const SCORING_CONFIG = {
           if (fit.facts.py2) d.push('Python 2-era repos');
           if (fit.facts.ng) d.push('AngularJS apps');
           if (fit.facts.large && !d.length) d.push('large legacy codebases');
-          if (debtStrength >= second) d.push('high issue backlog');
+          if (fit.parts.issuesDebt / f.techDebt.openIssues.points >= second) d.push('high issue backlog');
           return `${d.join(', ') || 'legacy languages'} → lead with Devin for version upgrades and migrations.`;
         },
       },
@@ -197,7 +217,16 @@ const SCORING_CONFIG = {
       {
         name: 'Tech debt play',
         strength: debtStrength,
-        pitch: () => `high open issues (${fmt(fit.facts.perRepo)} per repo) → lead with backlog burn-down.`,
+        pitch: () => {
+          const T = f.techDebt;
+          const issues = fit.parts.issuesDebt >= second * T.openIssues.points;
+          const deps = fit.parts.depsDebt >= second * T.outdatedDeps.points;
+          const d = [];
+          if (issues || !deps) d.push(`high open issues (${fmt(fit.facts.perRepo)} per repo)`);
+          if (deps) d.push(`${pct(fit.facts.outdatedShare)} of dependencies a major version behind`);
+          const lead = deps && !issues ? 'Devin for dependency upgrades' : deps ? 'dependency upgrades and backlog burn-down' : 'backlog burn-down';
+          return `${d.join(', ')} → lead with ${lead}.`;
+        },
       },
       {
         name: 'Velocity play',
