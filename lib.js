@@ -277,7 +277,9 @@
     return deps;
   }
 
-  function parsePom(text) {
+  // Maven dependencies the project uses: XML comments and <dependencyManagement> version pins are ignored.
+  function parsePom(source) {
+    const text = source.replace(/<!--[\s\S]*?-->/g, '').replace(/<dependencyManagement>[\s\S]*?<\/dependencyManagement>/g, '');
     const props = {};
     const propsBlock = /<properties>([\s\S]*?)<\/properties>/.exec(text);
     if (propsBlock) for (const m of propsBlock[1].matchAll(/<([\w.-]+)>\s*([^<]*?)\s*<\/\1>/g)) props[m[1]] = m[2];
@@ -378,15 +380,18 @@
       }
       set('django', dep('pypi', 'django'));
     } else if (filename === 'pom.xml') {
-      const props = /<properties>([\s\S]*?)<\/properties>/.exec(src);
+      const pom = src.replace(/<!--[\s\S]*?-->/g, '');
+      const props = /<properties>([\s\S]*?)<\/properties>/.exec(pom);
       const prop = (k) => { const m = props && new RegExp(`<${k.replace(/\./g, '\\.')}>\\s*([^<\\s]+)\\s*</`).exec(props[1]); return m ? m[1] : null; };
       const java = prop('maven.compiler.release') || prop('java.version') || prop('maven.compiler.source') || prop('maven.compiler.target')
-        || firstMatch(src, [/<(?:release|source)>\s*(1\.\d+|\d+)\s*<\//]);
+        || firstMatch(pom, [/<(?:release|source)>\s*(1\.\d+|\d+)\s*<\//]);
       if (java && /^(1\.\d+|\d+)$/.test(java)) set('java', javaVersion(java));
-      const parent = /<parent>([\s\S]*?)<\/parent>/.exec(src);
+      const parent = /<parent>([\s\S]*?)<\/parent>/.exec(pom);
       const boot = parent && /spring-boot-starter-parent/.test(parent[1]) ? baseVersion((/<version>\s*([^<]+?)\s*<\/version>/.exec(parent[1]) || [])[1]) : null;
+      // Spring Boot is often pinned through the spring-boot-dependencies BOM in <dependencyManagement>.
+      const bom = /<groupId>\s*org\.springframework\.boot\s*<\/groupId>\s*<artifactId>\s*spring-boot-dependencies\s*<\/artifactId>\s*<version>\s*([^<]+?)\s*<\/version>/.exec(pom);
       const bootDep = parseManifest(filename, src).find((d) => d.name.startsWith('org.springframework.boot:'));
-      set('spring-boot', boot || (bootDep && bootDep.version));
+      set('spring-boot', boot || (bom && baseVersion(bom[1].replace(/\$\{([^}]+)\}/, (all, k) => prop(k) || all))) || (bootDep && bootDep.version));
     } else if (filename === 'build.gradle' || filename === 'build.gradle.kts') {
       set('java', javaVersion(firstMatch(src, [
         /JavaLanguageVersion\.of\(\s*(\d+)\s*\)/,

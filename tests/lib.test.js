@@ -149,7 +149,11 @@ test('parseManifest reads package.json, requirements.txt, pyproject.toml, go.mod
       <dependency><groupId>junit</groupId><artifactId>junit</artifactId><version>4.12</version><scope>test</scope></dependency>
       <dependency><groupId>a</groupId><artifactId>managed</artifactId></dependency>
       <dependency><groupId>a</groupId><artifactId>unknown</artifactId><version>\${missing}</version></dependency>
-    </dependencies></project>`), [
+      <!-- <dependency><groupId>old</groupId><artifactId>disabled</artifactId><version>1.0</version></dependency> -->
+    </dependencies>
+    <dependencyManagement><dependencies>
+      <dependency><groupId>pinned</groupId><artifactId>unused</artifactId><version>1.0</version></dependency>
+    </dependencies></dependencyManagement></project>`), [
     { system: 'maven', name: 'org.springframework:spring-core', version: '4.3.30' },
     { system: 'maven', name: 'junit:junit', version: '4.12' },
   ]);
@@ -179,6 +183,9 @@ test('detectVersions reads runtime and framework versions from root files', () =
   assert.deepStrictEqual(L.detectVersions('pom.xml', `<project>
     <parent><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-parent</artifactId><version>2.7.18</version></parent>
     <properties><java.version>1.8</java.version></properties></project>`), { java: '8', 'spring-boot': '2.7.18' });
+  assert.deepStrictEqual(L.detectVersions('pom.xml', `<project><properties><boot.version>2.5.4</boot.version><!-- <java.version>1.8</java.version> --></properties>
+    <dependencyManagement><dependencies><dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-dependencies</artifactId>
+    <version>\${boot.version}</version><type>pom</type><scope>import</scope></dependency></dependencies></dependencyManagement></project>`), { 'spring-boot': '2.5.4' });
   assert.deepStrictEqual(L.detectVersions('pom.xml', `<project><build><plugins><plugin><artifactId>maven-compiler-plugin</artifactId>
     <configuration><release>17</release></configuration></plugin></plugins></build></project>`), { java: '17' });
   assert.deepStrictEqual(L.detectVersions('build.gradle', "plugins { id 'org.springframework.boot' version '2.3.4.RELEASE' }\nsourceCompatibility = '1.8'\n"),
