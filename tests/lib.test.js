@@ -192,6 +192,8 @@ test('detectVersions reads runtime and framework versions from root files', () =
     { java: '8', 'spring-boot': '2.3.4' });
   assert.deepStrictEqual(L.detectVersions('build.gradle.kts', 'plugins { id("org.springframework.boot") version "3.2.0" }\njava { toolchain { languageVersion.set(JavaLanguageVersion.of(21)) } }\n'),
     { java: '21', 'spring-boot': '3.2.0' });
+  assert.deepStrictEqual(L.detectVersions('build.gradle', "// sourceCompatibility = '1.8'\n/* id 'org.springframework.boot' version '2.1.0' */\nplugins { id 'org.springframework.boot' version '3.3.1' }\nrepositories { maven { url 'https://repo.example.com/x' } }\nsourceCompatibility = '17'\n"),
+    { java: '17', 'spring-boot': '3.3.1' });
   const lock = 'GEM\n  remote: https://rubygems.org/\n  specs:\n    actionpack (5.2.8)\n      rack (~> 2.0)\n    rails (5.2.8)\n    rack (2.2.4)\n\nDEPENDENCIES\n  rails (~> 5.2)\n  rack\n\nBUNDLED WITH\n   2.3.7\n';
   assert.deepStrictEqual(L.detectVersions('Gemfile.lock', lock), { rails: '5.2.8' });
   assert.deepStrictEqual(L.parseManifest('Gemfile.lock', lock), [{ system: 'rubygems', name: 'rails', version: '5.2.8' }, { system: 'rubygems', name: 'rack', version: '2.2.4' }]);

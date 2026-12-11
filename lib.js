@@ -394,12 +394,13 @@
       const bootDep = parseManifest(filename, src).find((d) => d.name.startsWith('org.springframework.boot:'));
       set('spring-boot', boot || (bom && baseVersion(bom[1].replace(/\$\{([^}]+)\}/, (all, k) => prop(k) || all))) || (bootDep && bootDep.version));
     } else if (filename === 'build.gradle' || filename === 'build.gradle.kts') {
-      set('java', javaVersion(firstMatch(src, [
+      const gradle = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|\s)\/\/.*$/gm, '$1');
+      set('java', javaVersion(firstMatch(gradle, [
         /JavaLanguageVersion\.of\(\s*(\d+)\s*\)/,
         /(?:source|target)Compatibility\s*=?\s*(?:JavaVersion\.VERSION_|["'])?(1[._]\d+|\d+)/,
         /jvmTarget\s*(?:=|\.set\()\s*["'](1\.\d+|\d+)["']/,
       ])));
-      set('spring-boot', baseVersion(firstMatch(src, [
+      set('spring-boot', baseVersion(firstMatch(gradle, [
         /["']?org\.springframework\.boot["']?\s*\)?\s*version\s*\(?\s*["']([\d.]+)/,
         /spring-boot-gradle-plugin:([\d.]+)/,
         /springBootVersion\s*=\s*["']([\d.]+)/,
