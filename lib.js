@@ -205,8 +205,12 @@
 
   // Lowest concrete version a spec allows: "^1.2.3" -> "1.2.3", ">=2,<3" -> "2". Specs without one ("*", "<3", git URLs) -> null.
   function baseVersion(spec) {
-    const m = /^\s*(?:\^|~=|~|===|==|>=|=|v)?\s*v?(\d+(?:\.\d+){0,2})/.exec(String(spec || ''));
-    return m ? m[1] : null;
+    // Check each comparator ("<3, >=2" or "<3 >=2"), so a leading upper bound doesn't hide the lower one.
+    for (const part of String(spec || '').split(/\s*,\s*|\s+(?=[<>=~^!])/)) {
+      const m = /^\s*(?:\^|~=|~|===|==|>=|=|v)?\s*v?(\d+(?:\.\d+){0,2})/.exec(part);
+      if (m) return m[1];
+    }
+    return null;
   }
 
   function parseVersion(v) {
@@ -228,9 +232,9 @@
 
   // PEP 508 requirement: "requests[socks] >= 2.0 ; python_version > '3'"
   function parseRequirement(line) {
-    const m = /^\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*((?:===|==|~=|>=)\s*[0-9][^,;\s]*)/.exec(line);
+    const m = /^\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*([<>=!~][^;]*)/.exec(line);
     if (!m) return null;
-    const version = baseVersion(m[2].replace(/\s+/g, ''));
+    const version = baseVersion(m[2]);
     return version ? { system: 'pypi', name: normalizePypi(m[1]), version } : null;
   }
 

@@ -96,6 +96,9 @@ test('baseVersion pins the lowest allowed version and rejects open ranges', () =
   assert.strictEqual(L.baseVersion('>=2,<3'), '2');
   assert.strictEqual(L.baseVersion('==1.11.29'), '1.11.29');
   assert.strictEqual(L.baseVersion('v1.9.1'), '1.9.1');
+  assert.strictEqual(L.baseVersion('<3,>=2.1'), '2.1');
+  assert.strictEqual(L.baseVersion('<3 >=2'), '2');
+  assert.strictEqual(L.baseVersion('!=1.5, >=1.2'), '1.2');
   for (const spec of ['*', 'latest', '<3', 'github:user/repo', 'file:../x', 'workspace:^1', 'npm:foo@1', '']) assert.strictEqual(L.baseVersion(spec), null, spec);
 });
 
@@ -117,10 +120,12 @@ test('parseManifest reads package.json, requirements.txt, pyproject.toml, go.mod
   assert.deepStrictEqual(L.parseManifest('requirements.txt', [
     '# pinned', 'Django==1.11.29', 'requests[socks] >= 2.0 ; python_version > "3"', 'flask', '-r base.txt',
     'git+https://github.com/x/y.git#egg=y', 'Typing_Extensions~=3.7  # inline',
+    'urllib3<2,>=1.21.1', 'six>1.9', 'pytz @ https://example.com/pytz.whl',
   ].join('\r\n')), [
     { system: 'pypi', name: 'django', version: '1.11.29' },
     { system: 'pypi', name: 'requests', version: '2.0' },
     { system: 'pypi', name: 'typing-extensions', version: '3.7' },
+    { system: 'pypi', name: 'urllib3', version: '1.21.1' },
   ]);
 
   assert.deepStrictEqual(L.parseManifest('pyproject.toml', [
