@@ -86,7 +86,7 @@ test('outdated dependencies earn up to 1 tech debt point, with examples in the r
   const reason = s.reasons.find((r) => /dependencies/.test(r.detail));
   assert.strictEqual(reason.points, 0.5);
   assert.strictEqual(reason.max, 1);
-  assert.match(reason.detail, /^25% of 40 dependencies ≥1 major version behind across 4 recent repos .*lodash 3\.10\.1 → 4\.17\.21$/);
+  assert.match(reason.detail, /^25% of 40 dependencies ≥1 major version behind across 4 active repos .*lodash 3\.10\.1 → 4\.17\.21$/);
 });
 
 test('missing or thin dependency data scores no points and says why', () => {
@@ -97,9 +97,9 @@ test('missing or thin dependency data scores no points and says why', () => {
     return r.detail;
   };
   assert.match(why(undefined), /not checked/);
-  assert.match(why({ reposSampled: 2, manifests: 2, checked: 3, outdated: 3, share: 1, examples: [] }), /only 3 could be checked in 2 recent repos, below 10/);
-  assert.match(why({ reposSampled: 0, manifests: 0, checked: 0, outdated: 0, share: 0, examples: [] }), /no recent JavaScript, Python, Go or Java repos/);
-  assert.match(why({ reposSampled: 3, manifests: 0, checked: 0, outdated: 0, share: 0, examples: [] }), /no root manifests in 3 recent repos/);
+  assert.match(why({ reposSampled: 2, manifests: 2, checked: 3, outdated: 3, share: 1, examples: [] }), /only 3 could be checked in 2 active repos, below 10/);
+  assert.match(why({ reposSampled: 0, manifests: 0, checked: 0, outdated: 0, share: 0, examples: [] }), /no active JavaScript, Python, Go, Java or Ruby repos/);
+  assert.match(why({ reposSampled: 3, manifests: 0, checked: 0, outdated: 0, share: 0, examples: [] }), /no root manifests in 3 active repos/);
   assert.match(why({ reposSampled: 0, checked: 0, outdated: 0, share: 0, examples: [], error: 'deps.dev unreachable' }), /deps\.dev unreachable/);
 });
 

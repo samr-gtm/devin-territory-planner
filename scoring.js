@@ -210,12 +210,13 @@ const SCORING_CONFIG = {
     if (deps && deps.checked >= T.outdatedDeps.minChecked) {
       const eg = deps.examples.length ? `; e.g. ${deps.examples.map((e) => `${e.name} ${e.current} → ${e.latest}`).join(', ')}` : '';
       depsDebt = add('Tech debt', T.outdatedDeps.points * linear(deps.share, T.outdatedDeps.fullAtShare), T.outdatedDeps.points,
-        `${pct(deps.share)} of ${fmt(deps.checked)} dependencies ≥1 major version behind across ${deps.reposSampled} recent repo${deps.reposSampled === 1 ? '' : 's'} (full at ${pct(T.outdatedDeps.fullAtShare)})${eg}`);
+        `${pct(deps.share)} of ${fmt(deps.checked)} dependencies ≥1 major version behind across ${plural(deps.activeSampled ?? deps.reposSampled, 'active repo')} (full at ${pct(T.outdatedDeps.fullAtShare)})${eg}`);
     } else {
-      const repos = deps ? `${deps.reposSampled} recent repo${deps.reposSampled === 1 ? '' : 's'}` : '';
+      const active = deps ? deps.activeSampled ?? deps.reposSampled : 0;
+      const repos = plural(active, 'active repo');
       const why = !deps ? 'not checked'
         : deps.error ? `could not be checked (${deps.error})`
-          : !deps.reposSampled ? 'not checked: no recent JavaScript, Python, Go or Java repos'
+          : !active ? 'not checked: no active JavaScript, Python, Go, Java or Ruby repos'
             : !deps.manifests ? `not checked: no root manifests in ${repos}`
               : `only ${deps.checked} could be checked in ${repos}, below ${T.outdatedDeps.minChecked}`;
       reasons.push({ score: 'Fit', group: 'Tech debt', points: null, max: null, detail: `Outdated dependencies ${why}` });
