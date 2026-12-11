@@ -387,9 +387,10 @@
       // Resolve one level of ${alias}, e.g. <maven.compiler.release>${java.version}</maven.compiler.release>.
       const prop = (k) => { const v = rawProp(k); return v && v.replace(/\$\{([^}]+)\}/g, (all, a) => rawProp(a) || all); };
       const isJava = (v) => v && /^(1\.\d+|\d+)$/.test(v);
+      // First declared setting wins (release takes precedence in Maven); an unresolved one means unknown, not a fallback.
       const java = [prop('maven.compiler.release'), prop('java.version'), prop('maven.compiler.source'), prop('maven.compiler.target'),
-        firstMatch(pom, [/<(?:release|source)>\s*(1\.\d+|\d+)\s*<\//])].find(isJava);
-      if (java) set('java', javaVersion(java));
+        firstMatch(pom, [/<(?:release|source)>\s*(1\.\d+|\d+)\s*<\//])].find(Boolean);
+      if (isJava(java)) set('java', javaVersion(java));
       const parent = /<parent>([\s\S]*?)<\/parent>/.exec(pom);
       const boot = parent && /spring-boot-starter-parent/.test(parent[1]) ? baseVersion((/<version>\s*([^<]+?)\s*<\/version>/.exec(parent[1]) || [])[1]) : null;
       // Spring Boot is often pinned through the spring-boot-dependencies BOM in <dependencyManagement>.
