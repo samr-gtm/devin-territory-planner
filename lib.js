@@ -260,8 +260,9 @@
     const lines = text.split('\n');
     let offset = 0;
     for (const line of lines) {
-      const header = /^\s*\[([^\]]+)\]\s*$/.exec(line);
+      const header = /^\s*\[([^\]]+)\]\s*(?:#.*)?$/.exec(line);
       if (header) section = header[1].trim();
+      else if (/^\s*#/.test(line)) { /* comment line */ }
       else if (/^(project|project\.optional-dependencies)$/.test(section) && /=\s*\[/.test(line)
         && (section !== 'project' || /^\s*dependencies\s*=/.test(line))) {
         tomlStrings(text, offset + line.indexOf('[', line.indexOf('='))).forEach((req) => { const d = parseRequirement(req); if (d) deps.push(d); });

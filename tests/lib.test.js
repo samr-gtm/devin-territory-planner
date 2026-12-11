@@ -129,8 +129,8 @@ test('parseManifest reads package.json, requirements.txt, pyproject.toml, go.mod
   ]);
 
   assert.deepStrictEqual(L.parseManifest('pyproject.toml', [
-    '[project]', 'name = "x"', 'dependencies = [', '  "numpy>=1.16",', '  "pandas[excel] ==0.25.3", # old', ']',
-    '[project.optional-dependencies]', 'dev = ["pytest>=4.6"]',
+    '[project]  # metadata', 'name = "x"', 'dependencies = [', '  "numpy>=1.16",', '  "pandas[excel] ==0.25.3", # old', ']',
+    '[project.optional-dependencies]', 'dev = ["pytest>=4.6"]', '# docs = ["sphinx>=1.0"]',
     '[tool.poetry.dependencies]', 'python = "^3.8"', 'click = "^7.0"', 'attrs = { version = "^19.3", optional = true }',
   ].join('\n')).map((d) => `${d.name}@${d.version}`), ['numpy@1.16', 'pandas@0.25.3', 'pytest@4.6', 'click@7.0', 'attrs@19.3']);
 
