@@ -335,7 +335,7 @@
       row.status = 'loading';
       scheduleRender();
       try {
-        if (!state.cache.has(key)) {
+        if (!freshCached(key)) {
           if (!inflight.has(key)) {
             inflight.set(key, fetchSignals(row.input.github_org, token, signal, (msg) => {
               state.rows.filter((r) => r.input.github_org.toLowerCase() === key && r.status === 'loading').forEach((r) => { r.message = msg; });
