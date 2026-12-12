@@ -217,6 +217,10 @@ test('outreach drafts cover outdated dependencies and issue backlogs too', () =>
   const parts = sentences(issues.outreachDraft);
   assert.strictEqual(parts.length, 3);
   assert.strictEqual(parts[0], "Looking at Gamma's public GitHub repos, I counted 400 open issues across 20 public repos, about 20 per repo.");
+  const partial = S.scoreAccount(input({ company: 'Gamma' }), result({ publicRepos: 20, openIssues: 400, openIssuesIncomplete: true }), cfg);
+  assert.match(partial.outreachDraft, /I counted at least 400 open issues across/);
+  const withPrs = S.scoreAccount(input({ company: 'Gamma' }), result({ publicRepos: 20, openIssues: 400, openIssuesIncludePrs: true }), cfg);
+  assert.match(withPrs.outreachDraft, /I counted 400 open issues and pull requests across/);
   for (const d of [lowered.outreachDraft, issues.outreachDraft]) {
     assert.doesNotMatch(d, /!/);
     assert.doesNotMatch(d, HYPE);

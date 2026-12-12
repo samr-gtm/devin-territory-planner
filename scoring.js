@@ -250,6 +250,8 @@ const SCORING_CONFIG = {
         depsChecked: depsDebt ? deps.checked : 0,
         depsExample: depsDebt && deps.examples && deps.examples.length ? deps.examples[0] : null,
         openIssues: result.openIssues || 0,
+        openIssuesIncomplete: !!result.openIssuesIncomplete,
+        openIssuesIncludePrs: !!result.openIssuesIncludePrs,
         publicRepos: result.publicRepos || 0,
         eolFindings: eolDebt ? eol.findings : [],
         topLegacy: legacyLangs[0] || null,
@@ -378,7 +380,7 @@ const SCORING_CONFIG = {
       f.openIssues > 0 && {
         share: fit.parts.issuesDebt / T.openIssues.points,
         text: [
-          `${where} I counted ${fmt(f.openIssues)} open issues across ${fmt(f.publicRepos)} public repos, about ${fmt(f.perRepo)} per repo.`,
+          `${where} I counted ${f.openIssuesIncomplete ? 'at least ' : ''}${fmt(f.openIssues)} open ${f.openIssuesIncludePrs ? 'issues and pull requests' : 'issues'} across ${fmt(f.publicRepos)} public repos, about ${fmt(f.perRepo)} per repo.`,
           'A backlog that size usually means bug fixes and small improvements compete with roadmap work, and engineers spend hours each week triaging instead of shipping.',
           'How does your team decide what gets worked down from that backlog?',
         ],
