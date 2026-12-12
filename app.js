@@ -52,9 +52,12 @@
     }
   }
 
-  // Newest first; if storage is full, drop the oldest orgs until the rest fit.
-  function saveStoredResults() {
-    const entries = [...state.cache.entries()].sort((a, b) => b[1].fetchedAt - a[1].fetchedAt);
+  // Merged with what other tabs saved (newest result per org wins), minus forget. Newest first; if storage is full, drop the oldest orgs.
+  function saveStoredResults(forget = []) {
+    const merged = loadStoredResults();
+    state.cache.forEach((v, k) => { if (!merged.has(k) || v.fetchedAt >= merged.get(k).fetchedAt) merged.set(k, v); });
+    forget.forEach((k) => merged.delete(k));
+    const entries = [...merged.entries()].sort((a, b) => b[1].fetchedAt - a[1].fetchedAt);
     for (let n = entries.length; n > 0; n--) {
       try {
         localStorage.setItem(RESULTS_CACHE_KEY, L.storeResults(new Map(entries.slice(0, n))));
