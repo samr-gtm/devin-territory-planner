@@ -184,6 +184,7 @@
   // Root files read per repo, by the repo's primary language: dependency manifests plus runtime version files.
   const JS_FILES = ['package.json', '.nvmrc'];
   const JVM_FILES = ['pom.xml', 'build.gradle', 'build.gradle.kts'];
+const PINNED_RUNTIME_FILES = new Set(['.nvmrc', '.python-version']);
   const MANIFESTS_BY_LANGUAGE = {
     JavaScript: JS_FILES, TypeScript: JS_FILES, Vue: JS_FILES, Svelte: JS_FILES,
     Python: ['requirements.txt', 'pyproject.toml', '.python-version'],
@@ -505,19 +506,23 @@ function detectVersions(filename, text) {
     let read = 0;
     await pool(sample, 4, async (repo) => {
       const entry = { name: repo.name, active: repo.active, pushed_at: repo.pushed_at, files: 0, versions: {} };
+      // .nvmrc / .python-version name the runtime actually used; manifests only give a supported floor.
+      const pinned = {};
       for (const file of MANIFESTS_BY_LANGUAGE[repo.language]) {
         try {
           const text = await io.fetchText(`https://raw.githubusercontent.com/${repo.full_name}/${encodeURI(repo.default_branch || 'HEAD')}/${file}`);
           if (text === null) continue;
           entry.files++;
           manifests++;
-          mergeVersions(entry.versions, detectVersions(file, text));
+          if (PINNED_RUNTIME_FILES.has(file)) Object.assign(pinned, detectVersions(file, text));
+          else mergeVersions(entry.versions, detectVersions(file, text));
           // Outdated-dependency share uses active repos only, so abandoned code doesn't dominate it.
           if (repo.active) deps.push(...parseManifest(file, text));
         } catch (e) {
           if (e.name === 'AbortError') throw e;
         }
       }
+      Object.assign(entry.versions, pinned);
       scanned.push(entry);
       read++;
       progress(`Reading dependency files, ${read} of ${sample.length} repos`);

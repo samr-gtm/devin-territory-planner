@@ -235,7 +235,7 @@ test('scanDependencies reads files per repo, checks active repos\' dependencies,
   };
   const scan = await L.scanDependencies([repo('web'), repo('broken'), repo('legacy', { pushed_at: '2018-01-01T00:00:00Z' })], io);
   assert.deepStrictEqual(scan.repos, [
-    { name: 'web', active: true, pushed_at: '2026-11-20T00:00:00Z', files: 2, versions: { node: '14', react: '15.0.0' } },
+    { name: 'web', active: true, pushed_at: '2026-11-20T00:00:00Z', files: 2, versions: { node: '16', react: '15.0.0' } },
     { name: 'broken', active: true, pushed_at: '2026-11-20T00:00:00Z', files: 0, versions: {} },
     { name: 'legacy', active: false, pushed_at: '2018-01-01T00:00:00Z', files: 1, versions: { angularjs: '1.4.0' } },
   ]);
