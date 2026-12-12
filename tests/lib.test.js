@@ -261,3 +261,20 @@ test('summarizeDependencies counts only checkable declarations and lists the fur
   assert.strictEqual(L.latestFromDepsDev({}), null);
   assert.strictEqual(L.latestFromDepsDev({ versions: [{ versionKey: { version: 'v1.12.0' }, isDefault: true }] }), '1.12.0');
 });
+
+test('restoreResults keeps fresh saved results, revives dates and drops stale or unreadable data', () => {
+  const now = Date.parse('2026-12-12T12:00:00Z');
+  const day = 24 * 3600e3;
+  const saved = L.storeResults(new Map([
+    ['airbnb', { login: 'airbnb', publicRepos: 200, fetchedAt: new Date(now - 3600e3) }],
+    ['okta', { login: 'okta', publicRepos: 300, fetchedAt: new Date(now - 2 * day) }],
+  ]));
+  const back = L.restoreResults(saved, now, day);
+  assert.deepStrictEqual([...back.keys()], ['airbnb']);
+  assert.strictEqual(back.get('airbnb').publicRepos, 200);
+  assert.ok(back.get('airbnb').fetchedAt instanceof Date);
+  assert.strictEqual(back.get('airbnb').fetchedAt.getTime(), now - 3600e3);
+  for (const bad of [null, '', 'not json', '{"version":0,"entries":{}}', '{"version":1,"entries":{"x":{}}}']) {
+    assert.strictEqual(L.restoreResults(bad, now, day).size, 0, String(bad));
+  }
+});

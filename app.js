@@ -9,11 +9,14 @@
   const DEPENDENCY_ACTIVE_REPOS = 20;
   const DEPENDENCY_INACTIVE_REPOS = 10;
   const DEPENDENCY_LOOKUPS = 150;
+  // Fetched results (never the token) are kept in this browser for this long, so re-runs and reloads skip the API.
+  const RESULTS_CACHE_KEY = 'territory-planner:results';
+  const RESULTS_CACHE_HOURS = 24;
   const $ = (id) => document.getElementById(id);
 
   const els = {
     file: $('csv-file'), text: $('csv-text'), sample: $('load-sample'), parse: $('parse-status'),
-    token: $('token'), rate: $('rate-status'), fetch: $('fetch'), stop: $('stop'), exportBtn: $('export'),
+    token: $('token'), rate: $('rate-status'), fetch: $('fetch'), stop: $('stop'), clearCache: $('clear-cache'), exportBtn: $('export'),
     banner: $('banner'), summary: $('summary'), table: $('results'),
     tierCounts: [1, 2, 3].map((t) => $(`count-tier-${t}`)), scoredCount: $('count-scored'), totalCount: $('count-total'),
   };
@@ -26,8 +29,8 @@
     running: false,
     controller: null,
     rate: {},
-    // Results keyed by lowercase org, kept in memory so re-runs and duplicate rows don't spend API calls.
-    cache: new Map(),
+    // Results keyed by lowercase org, so re-runs and duplicate rows don't spend API calls. Mirrored to localStorage.
+    cache: loadStoredResults(),
   };
 
   const STATUS = {
@@ -40,6 +43,34 @@
     error: { label: 'Error', order: 2 },
     stopped: { label: 'Stopped', order: 4 },
   };
+
+  function loadStoredResults() {
+    try {
+      return L.restoreResults(localStorage.getItem(RESULTS_CACHE_KEY), Date.now(), RESULTS_CACHE_HOURS * 3600e3);
+    } catch (e) {
+      return new Map();
+    }
+  }
+
+  // Newest first; if storage is full, drop the oldest orgs until the rest fit.
+  function saveStoredResults() {
+    const entries = [...state.cache.entries()].sort((a, b) => b[1].fetchedAt - a[1].fetchedAt);
+    for (let n = entries.length; n > 0; n--) {
+      try {
+        localStorage.setItem(RESULTS_CACHE_KEY, L.storeResults(new Map(entries.slice(0, n))));
+        return;
+      } catch (e) { /* quota exceeded or storage disabled: try fewer */ }
+    }
+    try { localStorage.removeItem(RESULTS_CACHE_KEY); } catch (e) { /* storage disabled */ }
+  }
+
+  function ago(date) {
+    const min = Math.round((Date.now() - date) / 60000);
+    if (min < 1) return 'just now';
+    if (min < 60) return `${min} min ago`;
+    const h = Math.round(min / 60);
+    return `${h} hour${h === 1 ? '' : 's'} ago`;
+  }
 
   // ---------- GitHub API ----------
 
@@ -270,11 +301,15 @@
     return Boolean(token && row.result && !row.result.languagesExact);
   }
 
-  async function run() {
+  // only: rows to scan now, skipping the cache (the per-row Scan / Rescan button). Default: every row still needing data.
+  async function run(only) {
+    if (state.running) return;
     const token = els.token.value.trim();
-    const targets = state.rows.filter((r) => needsFetch(r, token));
+    const targets = Array.isArray(only) ? only : state.rows.filter((r) => needsFetch(r, token));
     if (!targets.length) return;
-    targets.forEach((r) => { if (token && r.result && !r.result.languagesExact) state.cache.delete(r.input.github_org.toLowerCase()); });
+    targets.forEach((r) => {
+      if (Array.isArray(only) || (token && r.result && !r.result.languagesExact)) state.cache.delete(r.input.github_org.toLowerCase());
+    });
 
     state.running = true;
     state.controller = new AbortController();
@@ -301,10 +336,12 @@
             }));
           }
           state.cache.set(key, await inflight.get(key));
+          saveStoredResults();
         }
         row.result = state.cache.get(key);
         row.status = 'done';
         row.message = '';
+        state.rows.forEach((r) => { if (r.status === 'done' && r.input.github_org.toLowerCase() === key) r.result = row.result; });
       } catch (e) {
         if (e.name === 'AbortError') { row.status = 'stopped'; row.message = ''; }
         else if (e.kind === 'not_found') { row.status = 'not_found'; row.message = e.message; }
@@ -433,7 +470,15 @@
     renderRate();
   }
 
-  els.fetch.addEventListener('click', run);
+  els.fetch.addEventListener('click', () => run());
+  els.clearCache.addEventListener('click', () => {
+    state.cache.clear();
+    try { localStorage.removeItem(RESULTS_CACHE_KEY); } catch (e) { /* storage disabled */ }
+    state.rows.forEach((r) => { if (r.status === 'done') { r.status = 'pending'; r.result = null; r.message = ''; } });
+    state.expanded.clear();
+    updateControls();
+    scheduleRender();
+  });
   els.stop.addEventListener('click', () => { if (state.controller) state.controller.abort(); });
   els.exportBtn.addEventListener('click', exportCSV);
 
@@ -467,7 +512,22 @@
         return b;
       },
     },
-    { key: 'company', label: 'Company', value: (row) => row.input.company, cell: (row) => text(row.input.company) },
+    {
+      key: 'company', label: 'Company', cls: 'company', value: (row) => row.input.company,
+      cell: (row) => {
+        const wrap = document.createElement('span');
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'btn btn-xs';
+        b.textContent = row.result ? 'Rescan' : 'Scan';
+        b.title = row.result ? 'Fetch fresh GitHub data for this account, skipping the cache' : 'Scan this account now';
+        b.setAttribute('aria-label', `${b.textContent} ${row.input.company}`);
+        b.disabled = state.running;
+        b.addEventListener('click', () => run([row]));
+        wrap.append(text(row.input.company), b);
+        return wrap;
+      },
+    },
     {
       key: 'github_org', label: 'GitHub org', cls: 'org', value: (row) => row.input.github_org,
       cell: (row) => {
@@ -569,7 +629,8 @@
         s.className = `status ${row.status}`;
         const wrap = document.createElement('span');
         wrap.textContent = STATUS[row.status].label;
-        if (row.message) { const sm = document.createElement('small'); sm.textContent = row.message; wrap.append(sm); }
+        const note = row.message || (row.status === 'done' && row.result && row.result.fetchedAt ? `Scanned ${ago(row.result.fetchedAt)}` : '');
+        if (note) { const sm = document.createElement('small'); sm.textContent = note; wrap.append(sm); }
         s.append(wrap);
         return s;
       },
@@ -750,6 +811,7 @@
     else if (pending && state.rows.every((r) => !needsFetch(r, token) || r.status === 'done')) els.fetch.textContent = 'Fetch exact languages';
     else els.fetch.textContent = 'Fetch GitHub signals';
     els.stop.hidden = !state.running;
+    els.clearCache.disabled = state.running || !state.cache.size;
     els.exportBtn.disabled = state.running || !state.rows.some((r) => r.result);
     els.sample.disabled = state.running;
     els.file.disabled = state.running;
@@ -799,4 +861,16 @@
   render();
   updateControls();
   refreshRateLimit();
+
+  // ?scan=<github_org>[&company=Name&headcount=N&hiring=Y&funding=Y] loads that one account and scans it (cached if recent).
+  const params = new URLSearchParams(location.search);
+  if (params.get('scan')) {
+    const org = params.get('scan');
+    els.text.value = L.toCSV([
+      ['company', 'github_org', 'eng_headcount', 'hiring_engineers', 'recent_funding'],
+      [params.get('company') || L.normalizeOrg(org), L.normalizeOrg(org), params.get('headcount') || '', params.get('hiring') || '', params.get('funding') || ''],
+    ]);
+    setRowsFromText(els.text.value);
+    run();
+  }
 })();

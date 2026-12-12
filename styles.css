@@ -67,6 +67,8 @@ main { max-width: 1440px; margin: 0 auto; padding: 20px 24px 48px; display: grid
 .step { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 50%; background: var(--accent-soft); color: var(--accent); font-size: 12px; font-weight: 700; }
 .optional { font-size: 12px; font-weight: 500; color: var(--text-muted); background: var(--surface-muted); border: 1px solid var(--border); border-radius: 999px; padding: 0 8px; }
 .row-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+td.company > span { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.btn.btn-xs { padding: 2px 8px; font-size: 12px; }
 .hint { margin: 0; color: var(--text-muted); font-size: 13px; }
 
 .input-grid { display: grid; grid-template-columns: minmax(200px, 280px) 1fr; gap: 16px; align-items: start; }

@@ -562,6 +562,27 @@ function detectVersions(filename, text) {
     };
   }
 
+  // Fetched results saved in localStorage between visits. Bump the version when fetchSignals' result shape changes.
+  const RESULTS_CACHE_VERSION = 1;
+
+  function storeResults(map) {
+    return JSON.stringify({ version: RESULTS_CACHE_VERSION, entries: Object.fromEntries(map) });
+  }
+
+  // Map of org -> result for entries fetched within maxAgeMs; anything unreadable or stale is dropped.
+  function restoreResults(text, now, maxAgeMs) {
+    const out = new Map();
+    let data;
+    try { data = JSON.parse(text || 'null'); } catch (e) { return out; }
+    if (!data || data.version !== RESULTS_CACHE_VERSION || !data.entries || typeof data.entries !== 'object') return out;
+    for (const [org, result] of Object.entries(data.entries)) {
+      const at = Date.parse(result && result.fetchedAt);
+      if (!Number.isFinite(at) || now - at > maxAgeMs || at > now + 60000) continue;
+      out.set(org, { ...result, fetchedAt: new Date(at) });
+    }
+    return out;
+  }
+
   function nextPageUrl(linkHeader) {
     const m = /<([^>]+)>;\s*rel="next"/.exec(linkHeader || '');
     return m ? m[1] : null;
@@ -583,6 +604,8 @@ function detectVersions(filename, text) {
     compareValues,
     toCSV,
     nextPageUrl,
+    storeResults,
+    restoreResults,
     MANIFESTS_BY_LANGUAGE,
     scanRepos,
     detectVersions,

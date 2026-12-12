@@ -6,6 +6,35 @@ A static web app for territory planning: upload a list of companies and their Gi
 
 Plain HTML, CSS and JavaScript. No build step, no backend, no dependencies.
 
+## Demo: scan one account live
+
+Open the planner with `?scan=<github_org>` and it loads that one account and scans it:
+
+https://samr-gtm.github.io/devin-territory-planner/?scan=airbnb&company=Airbnb
+
+Optional parameters: `company`, `headcount`, `hiring=Y` and `funding=Y`. Locally, `./demo.sh airbnb Airbnb` serves the folder and opens the same URL.
+
+In the table, **Scan** next to a company fetches just that account, and **Rescan** fetches it again, skipping the cache. Results are saved in the browser's localStorage for 24 hours. Reloading the page or running again reuses them without any requests, and the Status column shows how old they are. **Clear cache** forgets them. The token is never saved.
+
+## Tech Debt signal
+
+The Tech debt signal estimates how much upgrade and maintenance work an account's code is carrying, from what is visible in its public GitHub org. It is part of Fit, with three inputs worth up to `techDebt.maxPoints` (2) together:
+
+| Input | Points | Full points at |
+| --- | --- | --- |
+| Open issues per public repo | 1 | 15 issues per repo |
+| Share of dependencies in active repos at least one major version behind | 1 | 50%, needs at least 10 checked |
+| Share of scanned repos on end-of-life runtimes or frameworks, inactive repos counted at 0.25 | 1 | 30%, needs at least 3 repos scanned |
+
+The **Tech debt score** is those points ÷ `maxPoints` × 100. Above 60 the account gets an outreach draft. All of these values are in `SCORING_CONFIG` in `scoring.js`.
+
+Limits:
+- **Public repos only.** Most companies keep their product code private. The signal sees open source projects, SDKs and samples, which may be newer or older than the main codebase. A low score means "nothing visible", not "no tech debt".
+- **Sampled.** Up to 30 repos per org, root files only. Monorepos, nested manifests, Gradle dependencies and versions inherited from a parent POM are not read.
+- **Declared versions.** The scan reads minimum or pinned versions from manifests, not what is deployed.
+- **Issue counts depend on habits.** Some orgs track work outside GitHub issues, and popular projects collect issues from users.
+- **Missing data scores 0 and is never a penalty.** Accounts with no org, no public repos, or too little to check stay neutral.
+
 ## What it shows
 
 One row per company with your input columns plus:
@@ -136,7 +165,7 @@ Rows without a `github_org` are skipped, and invalid values are blanked; each on
 
 Cost per org is 1 profile request + 1 request per 100 repos, plus 1 per non-fork repo for exact languages when a token is set, plus 1 search request. Large orgs (1,000+ repos) need a token. The dependency scan adds up to 90 `raw.githubusercontent.com` and 150 deps.dev requests per org, which do not count against these limits.
 
-A classic token with no scopes, or a fine-grained token with public repository read access, is enough. The token is held in a JavaScript variable only: it is never written to localStorage, cookies or the URL, never logged, and only sent to `api.github.com` (not to `raw.githubusercontent.com` or deps.dev). Reloading the page clears it.
+A classic token with no scopes, or a fine-grained token with public repository read access, is enough. The token is held in a JavaScript variable only: it is never written to localStorage, cookies or the URL, never logged, and only sent to `api.github.com` (not to `raw.githubusercontent.com` or deps.dev). Reloading the page clears it. Fetched results are saved in localStorage for 24 hours; the token is not.
 
 When a limit is hit, the run stops, finished rows are kept, and the remaining rows show **Rate limited** with the reset time. Click **Fetch remaining** after the reset or after adding a token to continue; finished orgs are not fetched again. Search limits reset every minute, so the app waits those out automatically. The current remaining budget is shown under the token field.
 
@@ -174,6 +203,7 @@ node --test
 | `lib.js` | Pure helpers (CSV parsing, aggregation, sorting), shared by the app and the tests |
 | `app.js` | GitHub API calls, rate-limit handling, rendering |
 | `sample-companies.csv` | Sample input |
+| `demo.sh` | Serves the folder and opens it scanning one account |
 | `scoring.js` | `SCORING_CONFIG` weights plus Fit, Timing, tier and play rules |
 | `tests/lib.test.js` | Unit tests for `lib.js` |
 | `tests/scoring.test.js` | Unit tests for `scoring.js` |
