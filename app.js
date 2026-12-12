@@ -64,6 +64,13 @@
     try { localStorage.removeItem(RESULTS_CACHE_KEY); } catch (e) { /* storage disabled */ }
   }
 
+  // A cached result, unless it has aged past RESULTS_CACHE_HOURS while the tab stayed open.
+  function freshCached(key) {
+    const hit = state.cache.get(key);
+    if (hit && Date.now() - hit.fetchedAt > RESULTS_CACHE_HOURS * 3600e3) { state.cache.delete(key); return null; }
+    return hit || null;
+  }
+
   function ago(date) {
     const min = Math.round((Date.now() - date) / 60000);
     if (min < 1) return 'just now';
@@ -410,7 +417,7 @@
       els.parse.append(p);
       state.expanded.clear();
       state.rows = parsed.companies.map((input, id) => {
-        const cached = state.cache.get(input.github_org.toLowerCase());
+        const cached = freshCached(input.github_org.toLowerCase());
         return { id, input, status: cached ? 'done' : 'pending', message: '', result: cached || null };
       });
     }
