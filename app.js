@@ -503,6 +503,20 @@
         return wrap;
       },
     },
+    {
+      key: 'outreach', label: 'Outreach draft', cls: 'draft', value: (row) => sc(row).techDebtScore,
+      cell: (row) => {
+        if (!row.score) return text('');
+        const wrap = document.createElement('span');
+        const head = document.createElement('strong');
+        head.textContent = `Tech debt ${row.score.techDebtScore}/100`;
+        const body = document.createElement('small');
+        body.textContent = row.score.outreachDraft || `No draft: at or below ${S.SCORING_CONFIG.outreach.minTechDebtScore}`;
+        if (!row.score.outreachDraft) body.className = 'muted';
+        wrap.append(head, body);
+        return wrap;
+      },
+    },
     { key: 'eng_headcount', label: 'Eng headcount', num: true, value: (row) => row.input.eng_headcount, cell: (row) => text(num(row.input.eng_headcount)) },
     { key: 'hiring_engineers', label: 'Hiring eng', value: (row) => row.input.hiring_engineers, cell: (row) => text(row.input.hiring_engineers) },
     { key: 'recent_funding', label: 'Recent funding', value: (row) => row.input.recent_funding, cell: (row) => text(row.input.recent_funding) },
@@ -744,7 +758,7 @@
 
   function exportCSV() {
     updateScores();
-    const header = ['company', 'github_org', 'tier', 'fit', 'timing', 'play', 'pitch', 'eng_headcount', 'hiring_engineers', 'recent_funding', 'public_repos',
+    const header = ['company', 'github_org', 'tier', 'fit', 'timing', 'play', 'pitch', 'tech_debt_score', 'outreach_draft', 'eng_headcount', 'hiring_engineers', 'recent_funding', 'public_repos',
       'active_repos_90d', 'open_issues', 'open_issues_note', 'outdated_deps_share', 'deps_checked', 'eol_findings', 'stars', 'top_languages', 'languages_method', 'status', 'notes'];
     header.push('fit_reasons', 'timing_reasons');
     const byTier = (a, b) => a.score.tier - b.score.tier || b.score.combined - a.score.combined || a.id - b.id;
@@ -757,6 +771,7 @@
         row.input.company, row.input.github_org,
         row.score ? row.score.tier : '', row.score ? row.score.fit : '', row.score ? row.score.timing : '',
         row.score ? row.score.play : '', row.score ? row.score.pitch : '',
+        row.score.techDebtScore, row.score.outreachDraft,
         row.input.eng_headcount, row.input.hiring_engineers, row.input.recent_funding,
         res.publicRepos, res.activeRepos, res.openIssues, res.openIssuesIncomplete ? 'partial_search_result' : res.openIssuesIncludePrs ? 'includes_prs' : '',
         res.dependencies && res.dependencies.checked ? Math.round(res.dependencies.share * 100) / 100 : '', res.dependencies ? res.dependencies.checked : '',

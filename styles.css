@@ -126,6 +126,10 @@ td.why-toggle { width: 1%; padding: 8px 4px 8px 10px; }
 td.play { min-width: 260px; }
 td.play strong { display: block; font-weight: 600; }
 td.play small { display: block; color: var(--text-muted); font-size: 12px; }
+td.draft { min-width: 360px; }
+td.draft strong { display: block; font-weight: 600; }
+td.draft small { display: block; font-size: 12px; line-height: 1.45; }
+td.draft small.muted { color: var(--text-muted); }
 .tier { display: inline-block; padding: 1px 10px; border-radius: 999px; font-weight: 600; font-size: 12px; line-height: 20px; white-space: nowrap; cursor: help; }
 .tier-1 { color: var(--tier-1); background: var(--tier-1-bg); }
 .tier-2 { color: var(--tier-2); background: var(--tier-2-bg); }

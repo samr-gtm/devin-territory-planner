@@ -80,6 +80,11 @@ const SCORING_CONFIG = {
     // Used to add secondary drivers (e.g. "high issue backlog") to a pitch.
     secondaryStrength: 0.5,
   },
+
+  outreach: {
+    // Draft a CTO/VP Engineering note when the Tech debt score (Tech debt points ÷ techDebt.maxPoints × 100) is above this.
+    minTechDebtScore: 60,
+  },
 };
 
 (function (root, factory) {
@@ -242,6 +247,12 @@ const SCORING_CONFIG = {
       facts: {
         perRepo,
         outdatedShare: depsDebt ? deps.share : null,
+        depsChecked: depsDebt ? deps.checked : 0,
+        depsExample: depsDebt && deps.examples && deps.examples.length ? deps.examples[0] : null,
+        openIssues: result.openIssues || 0,
+        openIssuesIncomplete: !!result.openIssuesIncomplete,
+        openIssuesIncludePrs: !!result.openIssuesIncludePrs,
+        publicRepos: result.publicRepos || 0,
         eolFindings: eolDebt ? eol.findings : [],
         topLegacy: legacyLangs[0] || null,
         py2,
@@ -344,6 +355,41 @@ const SCORING_CONFIG = {
     return 3;
   }
 
+  // Three plain sentences built from the strongest Tech debt driver: finding, typical cost, soft ask.
+  function outreachDraft(company, fit, cfg) {
+    const T = cfg.fit.techDebt;
+    const f = fit.facts;
+    const where = `Looking at ${company}'s public GitHub repos,`;
+    const drivers = [
+      f.eolFindings.length && {
+        share: fit.parts.eolDebt / T.eolVersions.points,
+        text: [
+          `${where} I noticed ${f.eolFindings[0]}.`,
+          'Once a runtime or framework is past end of life it stops getting security patches, and the upgrade tends to stall because it touches build, test and deploy at the same time.',
+          'Is that upgrade on your roadmap this year, or has it been hard to prioritize?',
+        ],
+      },
+      f.outdatedShare !== null && {
+        share: fit.parts.depsDebt / T.outdatedDeps.points,
+        text: [
+          `${where} about ${pct(f.outdatedShare)} of the ${fmt(f.depsChecked)} dependencies I could check in recently active repos are at least one major version behind${f.depsExample ? `, including ${f.depsExample.name} ${f.depsExample.current} (latest is ${f.depsExample.latest})` : ''}.`,
+          'When that many dependencies fall behind, each upgrade gets harder to schedule, security fixes take longer to land, and engineers spend sprint time on version conflicts instead of product work.',
+          'How is your team handling dependency upgrades today?',
+        ],
+      },
+      f.openIssues > 0 && {
+        share: fit.parts.issuesDebt / T.openIssues.points,
+        text: [
+          `${where} I counted ${f.openIssuesIncomplete ? 'at least ' : ''}${fmt(f.openIssues)} open ${f.openIssuesIncludePrs ? 'issues and pull requests' : 'issues'} across ${fmt(f.publicRepos)} public repos, about ${fmt(f.perRepo)} per repo.`,
+          'A backlog that size usually means bug fixes and small improvements compete with roadmap work, and engineers spend hours each week triaging instead of shipping.',
+          'How does your team decide what gets worked down from that backlog?',
+        ],
+      },
+    ].filter(Boolean);
+    if (!drivers.length) return '';
+    return drivers.reduce((a, b) => (b.share > a.share ? b : a)).text.join(' ');
+  }
+
   // input: a parsed CSV row; result: the GitHub signals for its org. Returns null until signals exist.
   function scoreAccount(input, result, config) {
     if (!result) return null;
@@ -356,6 +402,7 @@ const SCORING_CONFIG = {
     const tier = tierFor(fitScore, timingScore, cfg);
     const play = choosePlay(input, result, fit, timing, cfg);
     const cmp = (v, min) => `${v} ${v >= min ? '≥' : '<'} ${min}`;
+    const techDebtScore = Math.round((fit.parts.debt / cfg.fit.techDebt.maxPoints) * 100);
     return {
       fit: fitScore,
       timing: timingScore,
@@ -366,6 +413,9 @@ const SCORING_CONFIG = {
       pitch: play.pitch,
       // Top end-of-life findings (plain English) when that signal scored.
       eolFindings: fit.facts.eolFindings,
+      // 0-100; above cfg.outreach.minTechDebtScore the account gets an outreach draft.
+      techDebtScore,
+      outreachDraft: techDebtScore > cfg.outreach.minTechDebtScore ? outreachDraft(input.company, fit, cfg) : '',
       reasons,
     };
   }
