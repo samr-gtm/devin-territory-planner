@@ -179,3 +179,55 @@ test('end-of-life thresholds come from SCORING_CONFIG.endOfLife and tech debt st
   assert.strictEqual(s.play, 'Tech debt play');
   assert.strictEqual(s.pitch, '5 active repos still on Node 18, high open issues (20 per repo) → lead with Devin for version upgrades and backlog burn-down.');
 });
+
+const HYPE = /\b(revolutionary|game[- ]chang|cutting[- ]edge|supercharg|seamless|unlock|leverage|transform|amazing|incredible|excited|powerful|best[- ]in[- ]class|world[- ]class|skyrocket|10x)/i;
+const sentences = (t) => t.split(/(?<=[.?])\s+(?=[A-Z])/);
+
+test('accounts above the tech debt threshold get a 3-sentence outreach draft from their strongest finding', () => {
+  const s = S.scoreAccount(input({ company: 'Acme' }), result({
+    publicRepos: 40, openIssues: 400, languageTotals: { JavaScript: 1 },
+    dependencies: scanned([...many(4, { active: true, versions: { node: '14' } }), ...many(6, { active: true, versions: {} })]),
+  }));
+  assert.ok(s.techDebtScore > 60, `score ${s.techDebtScore}`);
+  const parts = sentences(s.outreachDraft);
+  assert.strictEqual(parts.length, 3, s.outreachDraft);
+  assert.strictEqual(parts[0], "Looking at Acme's public GitHub repos, I noticed 4 active repos still on Node 14.");
+  assert.match(parts[1], /security patches/);
+  assert.match(parts[2], /\?$/);
+  assert.doesNotMatch(s.outreachDraft, /!/);
+  assert.doesNotMatch(s.outreachDraft, HYPE);
+});
+
+test('outreach drafts cover outdated dependencies and issue backlogs too', () => {
+  const deps = S.scoreAccount(input({ company: 'Beta' }), result({
+    publicRepos: 10, openIssues: 0,
+    dependencies: { reposSampled: 10, checked: 200, outdated: 120, share: 0.6, examples: [{ name: 'django', current: '2.2.28', latest: '6.0' }] },
+  }));
+  assert.strictEqual(deps.techDebtScore, 50);
+  assert.strictEqual(deps.outreachDraft, '');
+  const cfg = { ...S.SCORING_CONFIG, outreach: { minTechDebtScore: 40 } };
+  const lowered = S.scoreAccount(input({ company: 'Beta' }), result({
+    publicRepos: 10, openIssues: 0,
+    dependencies: { reposSampled: 10, checked: 200, outdated: 120, share: 0.6, examples: [{ name: 'django', current: '2.2.28', latest: '6.0' }] },
+  }), cfg);
+  assert.strictEqual(sentences(lowered.outreachDraft)[0],
+    "Looking at Beta's public GitHub repos, about 60% of the 200 dependencies I could check in recently active repos are at least one major version behind, including django 2.2.28 (latest is 6.0).");
+  const issues = S.scoreAccount(input({ company: 'Gamma' }), result({ publicRepos: 20, openIssues: 400 }), cfg);
+  assert.strictEqual(issues.techDebtScore, 50);
+  const parts = sentences(issues.outreachDraft);
+  assert.strictEqual(parts.length, 3);
+  assert.strictEqual(parts[0], "Looking at Gamma's public GitHub repos, I counted 400 open issues across 20 public repos, about 20 per repo.");
+  for (const d of [lowered.outreachDraft, issues.outreachDraft]) {
+    assert.doesNotMatch(d, /!/);
+    assert.doesNotMatch(d, HYPE);
+  }
+});
+
+test('accounts at or below the threshold, or with no public repos, get no draft', () => {
+  const none = S.scoreAccount(input({}), result({ publicRepos: 0, openIssues: 0, dependencies: scanned([]) }));
+  assert.strictEqual(none.techDebtScore, 0);
+  assert.strictEqual(none.outreachDraft, '');
+  const at = S.scoreAccount(input({}), result({ publicRepos: 10, openIssues: 150 }), { ...S.SCORING_CONFIG, outreach: { minTechDebtScore: 50 } });
+  assert.strictEqual(at.techDebtScore, 50);
+  assert.strictEqual(at.outreachDraft, '');
+});

@@ -93,6 +93,12 @@ End-of-life thresholds live in `SCORING_CONFIG.endOfLife`; edit `below` to chang
 | Velocity play | Recent activity | "184 repos pushed in 90 days → lead with Devin to keep many active codebases moving." |
 | Nurture | Nothing strong | "no strong signal yet → monitor; revisit when hiring or funding changes." |
 
+**Outreach draft:** the Tech debt score is Tech debt points ÷ `techDebt.maxPoints` × 100. Above `SCORING_CONFIG.outreach.minTechDebtScore` (default 60), the account gets a 3-sentence note for the CTO or VP Engineering, built from its strongest Tech debt driver (end-of-life versions, outdated dependencies or open issues):
+
+> Looking at Acme's public GitHub repos, I noticed 4 active repos still on Node 14. Once a runtime or framework is past end of life it stops getting security patches, and the upgrade tends to stall because it touches build, test and deploy at the same time. Is that upgrade on your roadmap this year, or has it been hard to prioritize?
+
+The draft is shown in the Outreach draft column and exported as `tech_debt_score` and `outreach_draft`. The templates are in `outreachDraft` in `scoring.js`.
+
 Without a token, the legacy language share uses estimated languages. Add a token to score on exact bytes. Hiring and funding come only from your CSV, so leaving them blank caps Timing at 3, and no account can reach Tier 1.
 
 ## Input
