@@ -5,6 +5,10 @@
   const S = window.TerritoryScoring;
   const API = 'https://api.github.com';
   const LANGUAGE_CONCURRENCY = 8;
+  // Dependency scan: root files from this many recently pushed and inactive repos, and at most this many package lookups per org.
+  const DEPENDENCY_ACTIVE_REPOS = 20;
+  const DEPENDENCY_INACTIVE_REPOS = 10;
+  const DEPENDENCY_LOOKUPS = 150;
   const $ = (id) => document.getElementById(id);
 
   const els = {
@@ -121,6 +125,36 @@
     throw new ApiError('rate_limit', 'Search rate limit', { resource: 'search' });
   }
 
+  // ---------- Dependencies (raw.githubusercontent.com + deps.dev) ----------
+
+  // Plain GET that never carries the GitHub token. 404 -> null.
+  async function fetchPublic(url, signal, as) {
+    const host = new URL(url).host;
+    let res;
+    try {
+      res = await fetch(url, { signal });
+    } catch (e) {
+      if (e.name === 'AbortError') throw e;
+      throw new Error(`could not reach ${host}`);
+    }
+    if (res.status === 404) return null;
+    if (!res.ok) throw new Error(`${host} returned ${res.status}`);
+    return as === 'json' ? res.json() : res.text();
+  }
+
+  // Latest version per package, shared across orgs and runs.
+  const latestCache = new Map();
+
+  function fetchDependencies(repos, signal, progress) {
+    return L.scanDependencies(repos, {
+      fetchText: (url) => fetchPublic(url, signal, 'text'),
+      fetchJson: (url) => fetchPublic(url, signal, 'json'),
+      latestCache,
+      progress,
+      now: Date.now(),
+    }, { activeRepos: DEPENDENCY_ACTIVE_REPOS, inactiveRepos: DEPENDENCY_INACTIVE_REPOS, maxLookups: DEPENDENCY_LOOKUPS });
+  }
+
   async function fetchSignals(org, token, signal, progress) {
     progress('Looking up account');
     let profile;
@@ -183,6 +217,15 @@
       openIssuesIncludePrs = true;
     }
 
+    progress('Checking dependencies');
+    let dependencies;
+    try {
+      dependencies = await fetchDependencies(langRepos, signal, progress);
+    } catch (e) {
+      if (e.name === 'AbortError') throw e;
+      dependencies = { reposSampled: 0, manifests: 0, packages: 0, checked: 0, outdated: 0, share: 0, examples: [], repos: [], error: e.message };
+    }
+
     return {
       login: profile.login,
       type: profile.type,
@@ -199,6 +242,7 @@
       repoFacts: langRepos.map((x) => ({
         name: x.name, description: x.description, topics: x.topics, language: x.language, size: x.size, pushed_at: x.pushed_at,
       })),
+      dependencies,
       languageRepoCount: langRepos.length,
       languageSkipped,
       fetchedAt: new Date(),
@@ -473,6 +517,19 @@
         return approx(`${num(r(row).openIssues)}*`, 'Search API unavailable, so this is the repos\' open_issues_count, which includes open pull requests.');
       },
     },
+    {
+      key: 'outdatedDeps', label: 'Outdated deps', num: true,
+      value: (row) => (r(row).dependencies && r(row).dependencies.checked ? r(row).dependencies.share : null),
+      cell: (row) => {
+        const d = r(row).dependencies;
+        if (!d) return text('');
+        if (d.error) return approx('—', `Dependencies could not be checked: ${d.error}`);
+        if (!d.checked) return approx('—', `No checkable dependencies in ${d.activeSampled} active JavaScript/Python/Go/Java/Ruby repos.`);
+        const span = text(`${Math.round(d.share * 100)}%`);
+        span.title = `${d.outdated} of ${d.checked} declared dependencies are at least one major version behind, in ${d.activeSampled} recently pushed repos.`;
+        return span;
+      },
+    },
     { key: 'stars', label: 'Stars', num: true, value: (row) => r(row).stars, cell: (row) => text(num(r(row).stars)) },
     {
       key: 'languages', label: 'Top languages', cls: 'langs',
@@ -565,6 +622,11 @@
     const head = document.createElement('p');
     head.textContent = `Tier ${row.score.tier}: ${row.score.tierReason}. ${row.score.play}: ${row.score.pitch}`;
     inner.append(head);
+    if (row.score.eolFindings.length) {
+      const eol = document.createElement('p');
+      eol.textContent = `End-of-life findings: ${row.score.eolFindings.join('; ')}.`;
+      inner.append(eol);
+    }
     const grid = document.createElement('div');
     grid.className = 'why-grid';
     ['Fit', 'Timing'].forEach((kind) => {
@@ -683,7 +745,7 @@
   function exportCSV() {
     updateScores();
     const header = ['company', 'github_org', 'tier', 'fit', 'timing', 'play', 'pitch', 'eng_headcount', 'hiring_engineers', 'recent_funding', 'public_repos',
-      'active_repos_90d', 'open_issues', 'open_issues_note', 'stars', 'top_languages', 'languages_method', 'status', 'notes'];
+      'active_repos_90d', 'open_issues', 'open_issues_note', 'outdated_deps_share', 'deps_checked', 'eol_findings', 'stars', 'top_languages', 'languages_method', 'status', 'notes'];
     header.push('fit_reasons', 'timing_reasons');
     const byTier = (a, b) => a.score.tier - b.score.tier || b.score.combined - a.score.combined || a.id - b.id;
     const reasons = (score, kind) => score.reasons
@@ -697,6 +759,8 @@
         row.score ? row.score.play : '', row.score ? row.score.pitch : '',
         row.input.eng_headcount, row.input.hiring_engineers, row.input.recent_funding,
         res.publicRepos, res.activeRepos, res.openIssues, res.openIssuesIncomplete ? 'partial_search_result' : res.openIssuesIncludePrs ? 'includes_prs' : '',
+        res.dependencies && res.dependencies.checked ? Math.round(res.dependencies.share * 100) / 100 : '', res.dependencies ? res.dependencies.checked : '',
+        (row.score.eolFindings || []).join('; '),
         res.stars, res.languages ? L.formatLanguages(res.languages) : '',
         row.result ? (res.languagesExact ? 'exact_bytes' : 'estimated_by_repo_size') : '',
         STATUS[row.status].label, row.input.notes,

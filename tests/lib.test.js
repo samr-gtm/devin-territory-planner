@@ -89,3 +89,175 @@ test('toCSV escapes and nextPageUrl reads Link headers', () => {
   assert.strictEqual(L.nextPageUrl(link), 'https://api.github.com/x?page=2');
   assert.strictEqual(L.nextPageUrl(null), null);
 });
+
+test('baseVersion pins the lowest allowed version and rejects open ranges', () => {
+  assert.strictEqual(L.baseVersion('^1.2.3'), '1.2.3');
+  assert.strictEqual(L.baseVersion('~0.4'), '0.4');
+  assert.strictEqual(L.baseVersion('>=2,<3'), '2');
+  assert.strictEqual(L.baseVersion('==1.11.29'), '1.11.29');
+  assert.strictEqual(L.baseVersion('v1.9.1'), '1.9.1');
+  assert.strictEqual(L.baseVersion('<3,>=2.1'), '2.1');
+  assert.strictEqual(L.baseVersion('<3 >=2'), '2');
+  assert.strictEqual(L.baseVersion('!=1.5, >=1.2'), '1.2');
+  for (const spec of ['*', 'latest', '<3', 'github:user/repo', 'file:../x', 'workspace:^1', 'npm:foo@1', '']) assert.strictEqual(L.baseVersion(spec), null, spec);
+});
+
+test('isOutdated means a newer major, or a newer minor on 0.x', () => {
+  assert.strictEqual(L.isOutdated('3.10.1', '4.17.21'), true);
+  assert.strictEqual(L.isOutdated('4.1', '4.17.21'), false);
+  assert.strictEqual(L.isOutdated('0.4.0', '0.5.1'), true);
+  assert.strictEqual(L.isOutdated('0.5', '0.5.9'), false);
+  assert.strictEqual(L.isOutdated('5.0.0', '4.0.0'), false);
+  assert.strictEqual(L.isOutdated('abc', '1.0.0'), null);
+});
+
+test('parseManifest reads package.json, requirements.txt, pyproject.toml, go.mod and pom.xml', () => {
+  assert.deepStrictEqual(L.parseManifest('package.json', JSON.stringify({
+    dependencies: { react: '^16.8.0', local: 'file:../x', any: '*' }, devDependencies: { jest: '~24.9.0', react: '^16.8.0' },
+  })), [{ system: 'npm', name: 'react', version: '16.8.0' }, { system: 'npm', name: 'jest', version: '24.9.0' }]);
+  assert.deepStrictEqual(L.parseManifest('package.json', '{ not json'), []);
+
+  assert.deepStrictEqual(L.parseManifest('requirements.txt', [
+    '# pinned', 'Django==1.11.29', 'requests[socks] >= 2.0 ; python_version > "3"', 'flask', '-r base.txt',
+    'git+https://github.com/x/y.git#egg=y', 'Typing_Extensions~=3.7  # inline',
+    'urllib3<2,>=1.21.1', 'six>1.9', 'pytz @ https://example.com/pytz.whl',
+  ].join('\r\n')), [
+    { system: 'pypi', name: 'django', version: '1.11.29' },
+    { system: 'pypi', name: 'requests', version: '2.0' },
+    { system: 'pypi', name: 'typing-extensions', version: '3.7' },
+    { system: 'pypi', name: 'urllib3', version: '1.21.1' },
+  ]);
+
+  assert.deepStrictEqual(L.parseManifest('pyproject.toml', [
+    '[project]  # metadata', 'name = "x"', 'dependencies = [', '  "numpy>=1.16",', '  "pandas[excel] ==0.25.3", # old', ']',
+    '[project.optional-dependencies]', 'dev = ["pytest>=4.6"]', '# docs = ["sphinx>=1.0"]',
+    '[tool.poetry.dependencies]', 'python = "^3.8"', 'click = "^7.0"', 'attrs = { version = "^19.3", optional = true }',
+  ].join('\n')).map((d) => `${d.name}@${d.version}`), ['numpy@1.16', 'pandas@0.25.3', 'pytest@4.6', 'click@7.0', 'attrs@19.3']);
+
+  assert.deepStrictEqual(L.parseManifest('go.mod', [
+    'module example.com/x', 'go 1.16', 'require github.com/pkg/errors v0.8.1',
+    'require (', '\tgithub.com/gin-gonic/gin v1.6.3', '\tgolang.org/x/sys v0.0.0-2020 // indirect', ')',
+  ].join('\n')), [
+    { system: 'go', name: 'github.com/pkg/errors', version: '0.8.1' },
+    { system: 'go', name: 'github.com/gin-gonic/gin', version: '1.6.3' },
+  ]);
+
+  assert.deepStrictEqual(L.parseManifest('pom.xml', `<project>
+    <properties><spring.version>4.3.30.RELEASE</spring.version></properties>
+    <dependencies>
+      <dependency><groupId>org.springframework</groupId><artifactId>spring-core</artifactId><version>\${spring.version}</version></dependency>
+      <dependency><groupId>junit</groupId><artifactId>junit</artifactId><version>4.12</version><scope>test</scope></dependency>
+      <dependency><groupId>a</groupId><artifactId>managed</artifactId></dependency>
+      <dependency><groupId>a</groupId><artifactId>unknown</artifactId><version>\${missing}</version></dependency>
+      <!-- <dependency><groupId>old</groupId><artifactId>disabled</artifactId><version>1.0</version></dependency> -->
+    </dependencies>
+    <dependencyManagement><dependencies>
+      <dependency><groupId>pinned</groupId><artifactId>unused</artifactId><version>1.0</version></dependency>
+    </dependencies></dependencyManagement></project>`), [
+    { system: 'maven', name: 'org.springframework:spring-core', version: '4.3.30' },
+    { system: 'maven', name: 'junit:junit', version: '4.12' },
+  ]);
+});
+
+test('scanRepos takes recent active repos, then the largest inactive ones', () => {
+  const now = Date.parse('2026-12-01T00:00:00Z');
+  const repo = (name, o) => ({ name, size: 10, fork: false, archived: false, language: 'JavaScript', pushed_at: '2026-11-01T00:00:00Z', ...o });
+  const picked = L.scanRepos([
+    repo('old-small', { pushed_at: '2019-01-01T00:00:00Z', size: 5 }), repo('old-big', { pushed_at: '2018-01-01T00:00:00Z', size: 900 }),
+    repo('new', { pushed_at: '2026-11-20T00:00:00Z' }), repo('mid'), repo('newest', { pushed_at: '2026-11-30T00:00:00Z' }),
+    repo('fork', { fork: true }), repo('archived', { archived: true }), repo('rust', { language: 'Rust' }), repo('empty', { size: 0 }),
+  ], now, 2, 1);
+  assert.deepStrictEqual(picked.map((r) => `${r.name}:${r.active}`), ['newest:true', 'new:true', 'old-big:false']);
+});
+
+test('detectVersions reads runtime and framework versions from root files', () => {
+  assert.deepStrictEqual(L.detectVersions('package.json', JSON.stringify({ engines: { node: '>=14.17' }, dependencies: { angular: '~1.5.8', react: '^15.6.2' } })),
+    { node: '14.17', angularjs: '1.5.8', react: '15.6.2' });
+  assert.deepStrictEqual(L.detectVersions('package.json', JSON.stringify({ dependencies: { '@angular/core': '^17.0.0' } })), {});
+  assert.deepStrictEqual(L.detectVersions('.nvmrc', 'v14.21.3\n'), { node: '14.21.3' });
+  assert.deepStrictEqual(L.detectVersions('.nvmrc', 'lts/hydrogen'), {});
+  assert.deepStrictEqual(L.detectVersions('.python-version', '3.7.12\n'), { python: '3.7.12' });
+  assert.deepStrictEqual(L.detectVersions('pyproject.toml', '[project]\nrequires-python = ">=3.8"\ndependencies = ["Django>=3.1"]\n'), { python: '3.8', django: '3.1' });
+  assert.deepStrictEqual(L.detectVersions('pyproject.toml', '[tool.poetry.dependencies]\npython = "^3.6"\n'), { python: '3.6' });
+  assert.deepStrictEqual(L.detectVersions('requirements.txt', 'django==2.2.28\n'), { django: '2.2.28' });
+  assert.deepStrictEqual(L.detectVersions('pom.xml', `<project>
+    <parent><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-parent</artifactId><version>2.7.18</version></parent>
+    <properties><java.version>1.8</java.version></properties></project>`), { java: '8', 'spring-boot': '2.7.18' });
+  assert.deepStrictEqual(L.detectVersions('pom.xml', `<project><properties><boot.version>2.5.4</boot.version><!-- <java.version>1.8</java.version> --></properties>
+    <dependencyManagement><dependencies><dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-dependencies</artifactId>
+    <version>\${boot.version}</version><type>pom</type><scope>import</scope></dependency></dependencies></dependencyManagement></project>`), { 'spring-boot': '2.5.4' });
+  assert.deepStrictEqual(L.detectVersions('pom.xml', `<project><build><plugins><plugin><artifactId>maven-compiler-plugin</artifactId>
+    <configuration><release>17</release></configuration></plugin></plugins></build></project>`), { java: '17' });
+  assert.deepStrictEqual(L.detectVersions('pom.xml', `<project><properties><maven.compiler.release>\${jdk}</maven.compiler.release><jdk>1.8</jdk></properties></project>`), { java: '8' });
+  assert.deepStrictEqual(L.detectVersions('pom.xml', `<project><properties><maven.compiler.release>\${release.from.profile}</maven.compiler.release><maven.compiler.source>1.8</maven.compiler.source></properties></project>`), {});
+  assert.deepStrictEqual(L.detectVersions('pom.xml', `<project><properties><maven.compiler.release>\${x}</maven.compiler.release></properties>
+    <build><plugins><plugin><artifactId>maven-compiler-plugin</artifactId><configuration><release>8</release></configuration></plugin></plugins></build></project>`), { java: '8' });
+  assert.deepStrictEqual(L.detectVersions('pom.xml', `<project><profiles><profile><id>jdk17</id><properties><maven.compiler.release>17</maven.compiler.release></properties></profile></profiles>
+    <properties><maven.compiler.release>8</maven.compiler.release></properties></project>`), { java: '8' });
+  assert.deepStrictEqual(L.detectVersions('pom.xml', `<project><properties><maven.compiler.release>8</maven.compiler.release><docs>17</docs></properties>
+    <build><plugins><plugin><artifactId>maven-javadoc-plugin</artifactId><configuration><release>\${docs}</release></configuration></plugin></plugins></build></project>`), { java: '8' });
+  assert.deepStrictEqual(L.detectVersions('pom.xml', `<project><build><pluginManagement><plugins><plugin><artifactId>maven-compiler-plugin</artifactId><version>3.11.0</version></plugin></plugins></pluginManagement>
+    <plugins><plugin><artifactId>maven-compiler-plugin</artifactId><configuration><release>8</release></configuration></plugin></plugins></build></project>`), { java: '8' });
+  assert.deepStrictEqual(L.detectVersions('pom.xml', `<project><properties><jdk>1.8</jdk></properties>
+    <build><plugins><plugin><artifactId>maven-compiler-plugin</artifactId><configuration><release>\${jdk}</release></configuration></plugin></plugins></build></project>`), { java: '8' });
+  assert.deepStrictEqual(L.detectVersions('pom.xml', `<project><properties><java.version>\${y}</java.version><maven.compiler.source>1.8</maven.compiler.source></properties></project>`), { java: '8' });
+  assert.deepStrictEqual(L.detectVersions('build.gradle', "plugins { id 'org.springframework.boot' version '2.3.4.RELEASE' }\nsourceCompatibility = '1.8'\n"),
+    { java: '8', 'spring-boot': '2.3.4' });
+  assert.deepStrictEqual(L.detectVersions('build.gradle.kts', 'plugins { id("org.springframework.boot") version "3.2.0" }\njava { toolchain { languageVersion.set(JavaLanguageVersion.of(21)) } }\n'),
+    { java: '21', 'spring-boot': '3.2.0' });
+  assert.deepStrictEqual(L.detectVersions('build.gradle', "// sourceCompatibility = '1.8'\n/* id 'org.springframework.boot' version '2.1.0' */\nplugins { id 'org.springframework.boot' version '3.3.1' }\nrepositories { maven { url 'https://repo.example.com/x' } }\nsourceCompatibility = '17'\n"),
+    { java: '17', 'spring-boot': '3.3.1' });
+  assert.deepStrictEqual(L.detectVersions('build.gradle', "sourceSets { main { java { include '**/*.java' } } }\nsourceCompatibility = '17'\njar { exclude 'META-INF/**/*.SF' }\n"),
+    { java: '17' });
+  assert.deepStrictEqual(L.detectVersions('build.gradle', "java {/* sourceCompatibility = '1.8' */\n  sourceCompatibility = '17' }\n"), { java: '17' });
+  const lock = 'GEM\n  remote: https://rubygems.org/\n  specs:\n    actionpack (5.2.8)\n      rack (~> 2.0)\n    rails (5.2.8)\n    rack (2.2.4)\n\nDEPENDENCIES\n  rails (~> 5.2)\n  rack\n\nBUNDLED WITH\n   2.3.7\n';
+  assert.deepStrictEqual(L.detectVersions('Gemfile.lock', lock), { rails: '5.2.8' });
+  assert.deepStrictEqual(L.parseManifest('Gemfile.lock', lock), [{ system: 'rubygems', name: 'rails', version: '5.2.8' }, { system: 'rubygems', name: 'rack', version: '2.2.4' }]);
+  assert.deepStrictEqual(L.mergeVersions({ node: '16' }, { node: '14.2', react: '17' }), { node: '14.2', react: '17' });
+});
+
+test('scanDependencies reads files per repo, checks active repos\' dependencies, and skips unreadable files', async () => {
+  const now = Date.parse('2026-12-01T00:00:00Z');
+  const repo = (name, o) => ({ name, full_name: `acme/${name}`, default_branch: 'main', size: 10, fork: false, language: 'JavaScript', pushed_at: '2026-11-20T00:00:00Z', ...o });
+  const files = {
+    'acme/web/main/package.json': JSON.stringify({ engines: { node: '14' }, dependencies: { react: '^15.0.0', lodash: '^4.0.0' } }),
+    'acme/web/main/.nvmrc': '16',
+    'acme/legacy/main/package.json': JSON.stringify({ dependencies: { angular: '1.4.0' } }),
+  };
+  const io = {
+    now,
+    latestCache: new Map(),
+    fetchText: async (url) => {
+      if (url.includes('/broken/')) throw new Error('raw.githubusercontent.com returned 500');
+      return files[url.replace('https://raw.githubusercontent.com/', '')] ?? null;
+    },
+    fetchJson: async (url) => ({ versions: [{ versionKey: { version: url.endsWith('/react') ? '19.0.0' : '4.17.21' }, isDefault: true }] }),
+  };
+  const scan = await L.scanDependencies([repo('web'), repo('broken'), repo('legacy', { pushed_at: '2018-01-01T00:00:00Z' })], io);
+  assert.deepStrictEqual(scan.repos, [
+    { name: 'web', active: true, pushed_at: '2026-11-20T00:00:00Z', files: 2, versions: { node: '16', react: '15.0.0' } },
+    { name: 'broken', active: true, pushed_at: '2026-11-20T00:00:00Z', files: 0, versions: {} },
+    { name: 'legacy', active: false, pushed_at: '2018-01-01T00:00:00Z', files: 1, versions: { angularjs: '1.4.0' } },
+  ]);
+  assert.strictEqual(scan.reposSampled, 3);
+  assert.strictEqual(scan.activeSampled, 2);
+  assert.strictEqual(scan.checked, 2);
+  assert.strictEqual(scan.outdated, 1);
+  assert.strictEqual(scan.error, undefined);
+});
+
+test('summarizeDependencies counts only checkable declarations and lists the furthest behind', () => {
+  const deps = [
+    { system: 'npm', name: 'lodash', version: '3.10.1' }, { system: 'npm', name: 'lodash', version: '3.0.0' },
+    { system: 'npm', name: 'react', version: '16.8.0' }, { system: 'npm', name: 'left-pad', version: '1.0.0' },
+    { system: 'npm', name: 'gone', version: '1.0.0' },
+  ];
+  const latest = new Map([['npm:lodash', '4.17.21'], ['npm:react', '19.3.1'], ['npm:left-pad', '1.3.0'], ['npm:gone', null]]);
+  assert.deepStrictEqual(L.summarizeDependencies(deps, latest), {
+    checked: 4, outdated: 3, share: 0.75,
+    examples: [{ name: 'react', current: '16.8.0', latest: '19.3.1' }, { name: 'lodash', current: '3.10.1', latest: '4.17.21' }],
+  });
+  assert.strictEqual(L.latestFromDepsDev({ versions: [{ versionKey: { version: '1.0.0' } }, { versionKey: { version: '2.0.0' }, isDefault: true }] }), '2.0.0');
+  assert.strictEqual(L.latestFromDepsDev({}), null);
+  assert.strictEqual(L.latestFromDepsDev({ versions: [{ versionKey: { version: 'v1.12.0' }, isDefault: true }] }), '1.12.0');
+});

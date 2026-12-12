@@ -30,6 +30,7 @@ test('large legacy-heavy org with backlog and hiring is Tier 1 migration play', 
         { name: 'admin-ui', description: 'AngularJS admin console', language: 'JavaScript', size: 10, pushed_at: old },
         { name: 'monolith', language: 'Java', size: 200 * 1024, pushed_at: old },
       ],
+      dependencies: { reposSampled: 10, checked: 120, outdated: 30, share: 0.25, examples: [] },
     }),
   );
   assert.ok(s.fit >= 8, `fit ${s.fit}`);
@@ -77,4 +78,104 @@ test('AngularJS matching skips modern Angular versions', () => {
     .reasons.find((r) => /AngularJS/.test(r.detail));
   assert.strictEqual(ng(['angular-17-components', 'angular16-app', 'angular-12']), undefined);
   assert.match(ng(['angular-1.5-admin', 'legacy-angularjs', 'angular1-shell']).detail, /^3 AngularJS repos/);
+});
+
+test('outdated dependencies earn up to 1 tech debt point, with examples in the reason', () => {
+  const deps = { reposSampled: 4, checked: 40, outdated: 10, share: 0.25, examples: [{ name: 'lodash', current: '3.10.1', latest: '4.17.21' }] };
+  const s = S.scoreAccount(input({}), result({ publicRepos: 10, languageTotals: { Go: 1 }, dependencies: deps }));
+  const reason = s.reasons.find((r) => /dependencies/.test(r.detail));
+  assert.strictEqual(reason.points, 0.5);
+  assert.strictEqual(reason.max, 1);
+  assert.match(reason.detail, /^25% of 40 dependencies ≥1 major version behind across 4 active repos .*lodash 3\.10\.1 → 4\.17\.21$/);
+});
+
+test('missing or thin dependency data scores no points and says why', () => {
+  const why = (dependencies) => {
+    const s = S.scoreAccount(input({}), result({ publicRepos: 10, dependencies }));
+    const r = s.reasons.find((x) => /Outdated dependencies/.test(x.detail));
+    assert.strictEqual(r.points, null);
+    return r.detail;
+  };
+  assert.match(why(undefined), /not checked/);
+  assert.match(why({ reposSampled: 2, manifests: 2, checked: 3, outdated: 3, share: 1, examples: [] }), /only 3 could be checked in 2 active repos, below 10/);
+  assert.match(why({ reposSampled: 0, manifests: 0, checked: 0, outdated: 0, share: 0, examples: [] }), /no active JavaScript, Python, Go, Java or Ruby repos/);
+  assert.match(why({ reposSampled: 3, manifests: 0, checked: 0, outdated: 0, share: 0, examples: [] }), /no root manifests in 3 active repos/);
+  assert.match(why({ reposSampled: 0, checked: 0, outdated: 0, share: 0, examples: [], error: 'deps.dev unreachable' }), /deps\.dev unreachable/);
+});
+
+test('mostly outdated dependencies drive a dependency-upgrade tech debt play', () => {
+  const s = S.scoreAccount(input({}), result({
+    publicRepos: 10, openIssues: 5, languageTotals: { Go: 1 },
+    dependencies: { reposSampled: 10, checked: 80, outdated: 48, share: 0.6, examples: [] },
+  }));
+  assert.strictEqual(s.play, 'Tech debt play');
+  assert.strictEqual(s.pitch, '60% of dependencies a major version behind → lead with Devin for dependency upgrades.');
+});
+
+const scanned = (list) => ({
+  reposSampled: list.length, activeSampled: list.filter((r) => r.active).length, manifests: list.length, packages: 0, checked: 0, outdated: 0, share: 0, examples: [],
+  repos: list.map((r, i) => ({ name: `r${i}`, files: 1, versions: {}, ...r })),
+});
+const many = (n, repo) => Array.from({ length: n }, () => ({ ...repo }));
+
+test('end-of-life versions score a weighted share and produce top 3 plain-English findings', () => {
+  const deps = scanned([
+    ...many(4, { active: true, versions: { node: '14.17' } }),
+    ...many(2, { active: false, versions: { java: '8', 'spring-boot': '2.7' } }),
+    { active: true, versions: { python: '3.7', django: '2.2' } },
+    { active: true, versions: { node: '20', react: '18' } },
+    ...many(2, { active: true, versions: {} }),
+  ]);
+  const s = S.scoreAccount(input({}), result({ publicRepos: 10, dependencies: deps }));
+  assert.deepStrictEqual(s.eolFindings, ['4 active repos still on Node 14', '1 active repo still on Django 2.2', '1 active repo still on Python 3.7']);
+  const reason = s.reasons.find((r) => /end-of-life versions in/.test(r.detail));
+  // 5 active flagged repos count 1, 2 inactive count 0.25: 5.5 / 10 scanned = 55%, full at 30%.
+  assert.strictEqual(reason.points, 1);
+  assert.match(reason.detail, /^end-of-life versions in 7 of 10 scanned repos \(5 active\), 55% weighted/);
+});
+
+test('inactive repos on end-of-life versions count less than active ones', () => {
+  const at = (active) => S.scoreAccount(input({}), result({
+    publicRepos: 10, dependencies: scanned([...many(2, { active, versions: { node: '12' } }), ...many(8, { active: true, versions: {} })]),
+  })).reasons.find((r) => /end-of-life versions in/.test(r.detail));
+  assert.strictEqual(at(true).points, 0.7);
+  assert.strictEqual(at(false).points, 0.2);
+  assert.match(at(false).detail, /2 inactive repos on Node 12/);
+  const both = S.scoreAccount(input({}), result({ publicRepos: 4, dependencies: scanned([{ active: true, versions: { rails: '5.2' } }, { active: false, versions: { rails: '5.2.1' } }, { active: true, versions: {} }]) }));
+  assert.deepStrictEqual(both.eolFindings, ['2 repos on Rails 5.2 (1 active)']);
+  const zero = S.scoreAccount(input({}), result({ publicRepos: 3, dependencies: scanned(many(3, { active: true, versions: { react: '0.14.9' } })) }));
+  assert.deepStrictEqual(zero.eolFindings, ['3 active repos still on React 0.14']);
+});
+
+test('accounts with no public repos or too few scanned repos are unaffected by end-of-life scoring', () => {
+  const base = S.scoreAccount(input({}), result({ publicRepos: 0, openIssues: 0 }));
+  const empty = S.scoreAccount(input({}), result({ publicRepos: 0, openIssues: 0, dependencies: scanned([]) }));
+  assert.strictEqual(empty.fit, base.fit);
+  assert.deepStrictEqual(empty.eolFindings, []);
+  assert.match(empty.reasons.find((r) => /End-of-life/.test(r.detail)).detail, /no public JavaScript, Python, Go, Java or Ruby repos/);
+  const few = S.scoreAccount(input({}), result({ publicRepos: 2, dependencies: scanned(many(2, { active: true, versions: { node: '10' } })) }));
+  assert.match(few.reasons.find((r) => /End-of-life/.test(r.detail)).detail, /version files found in 2 of 2 repos, below 3/);
+  assert.deepStrictEqual(few.eolFindings, []);
+});
+
+test('tech debt pitch names the strongest moderate driver, not an empty backlog', () => {
+  const s = S.scoreAccount(input({}), result({
+    publicRepos: 10, openIssues: 0, languageTotals: { Go: 1 },
+    dependencies: { ...scanned([...many(1, { active: true, versions: { node: '14' } }), ...many(9, { active: true, versions: {} })]), checked: 50, outdated: 12, share: 0.24 },
+  }));
+  assert.strictEqual(s.play, 'Tech debt play');
+  assert.strictEqual(s.pitch, '24% of dependencies a major version behind → lead with Devin for dependency upgrades.');
+});
+
+test('end-of-life thresholds come from SCORING_CONFIG.endOfLife and tech debt stays capped', () => {
+  const deps = scanned(many(5, { active: true, versions: { node: '18' } }));
+  const res = result({ publicRepos: 5, openIssues: 100, dependencies: deps });
+  assert.deepStrictEqual(S.scoreAccount(input({}), res).eolFindings, []);
+  const cfg = { ...S.SCORING_CONFIG, endOfLife: [{ tech: 'node', label: 'Node', below: '20', precision: 1 }] };
+  const s = S.scoreAccount(input({}), res, cfg);
+  assert.deepStrictEqual(s.eolFindings, ['5 active repos still on Node 18']);
+  const debt = s.reasons.filter((r) => r.group === 'Tech debt' && r.points).reduce((t, r) => t + r.points, 0);
+  assert.strictEqual(debt, 2);
+  assert.strictEqual(s.play, 'Tech debt play');
+  assert.strictEqual(s.pitch, '5 active repos still on Node 18, high open issues (20 per repo) → lead with Devin for version upgrades and backlog burn-down.');
 });
