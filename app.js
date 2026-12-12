@@ -317,7 +317,6 @@
     targets.forEach((r) => {
       if (Array.isArray(only) || (token && r.result && !r.result.languagesExact)) state.cache.delete(r.input.github_org.toLowerCase());
     });
-    if (Array.isArray(only)) saveStoredResults();
 
     state.running = true;
     state.controller = new AbortController();
@@ -352,7 +351,7 @@
         state.rows.forEach((r) => { if (r.status === 'done' && r.input.github_org.toLowerCase() === key) r.result = row.result; });
       } catch (e) {
         if (e.name === 'AbortError') { row.status = 'stopped'; row.message = ''; }
-        else if (e.kind === 'not_found') { row.status = 'not_found'; row.message = e.message; row.result = null; }
+        else if (e.kind === 'not_found') { row.status = 'not_found'; row.message = e.message; row.result = null; saveStoredResults([key]); }
         else if (e.kind === 'rate_limit') {
           row.status = 'rate_limited';
           row.message = e.reset ? `Resets at ${resetTime(e.reset)}` : '';
