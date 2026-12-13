@@ -1103,8 +1103,9 @@
   }
 
   const tiers = S.SCORING_CONFIG.tiers;
-  $('hint-tier-1').textContent = `Fit ≥ ${tiers.fitMin} and Timing ≥ ${tiers.timingMin}`;
-  $('hint-tier-2').textContent = `Fit ≥ ${tiers.fitMin} or Timing ≥ ${tiers.timingMin}`;
+  const scanFit = tiers.scan && tiers.scan.fitMin !== tiers.fitMin ? ` (Scan: ${tiers.scan.fitMin})` : '';
+  $('hint-tier-1').textContent = `Fit ≥ ${tiers.fitMin}${scanFit} and Timing ≥ ${tiers.timingMin}`;
+  $('hint-tier-2').textContent = `Fit ≥ ${tiers.fitMin}${scanFit} or Timing ≥ ${tiers.timingMin}`;
 
   render();
   updateControls();

@@ -16,6 +16,10 @@ test('tiers follow the Fit/Timing thresholds', () => {
   assert.strictEqual(S.tierFor(7, 5.9, S.SCORING_CONFIG), 2);
   assert.strictEqual(S.tierFor(6.9, 6, S.SCORING_CONFIG), 2);
   assert.strictEqual(S.tierFor(6.9, 5.9, S.SCORING_CONFIG), 3);
+  // Scan (YC) rows use the lower Fit bar.
+  assert.strictEqual(S.tierFor(4, 6, S.SCORING_CONFIG, true), 1);
+  assert.strictEqual(S.tierFor(3.9, 6, S.SCORING_CONFIG, true), 2);
+  assert.strictEqual(S.tierFor(4, 5.9, S.SCORING_CONFIG, true), 2);
 });
 
 test('large legacy-heavy CSV org with backlog, hiring and a recent round keeps repo/headcount Scale', () => {

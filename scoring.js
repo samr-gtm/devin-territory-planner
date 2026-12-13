@@ -107,7 +107,8 @@ const SCORING_CONFIG = {
     },
   },
 
-  tiers: { fitMin: 7, timingMin: 6 },
+  // Scan (YC) rows use the scan bar: young startups rarely have legacy code, tech debt or public repos to earn Fit.
+  tiers: { fitMin: 7, timingMin: 6, scan: { fitMin: 4, timingMin: 6 } },
 
   plays: {
     // A play needs its signal group to reach this share of its max points; otherwise "Nurture".
@@ -526,9 +527,15 @@ const SCORING_CONFIG = {
     return { name: best.name, pitch: `${devin}${best.pitch()}`, strength: best.strength };
   }
 
-  function tierFor(fit, timing, cfg) {
-    const fitOk = fit >= cfg.tiers.fitMin;
-    const timingOk = timing >= cfg.tiers.timingMin;
+  // scan: true for companies found by Scan (YC), which use cfg.tiers.scan.
+  function tierBar(cfg, scan) {
+    return scan && cfg.tiers.scan ? cfg.tiers.scan : cfg.tiers;
+  }
+
+  function tierFor(fit, timing, cfg, scan) {
+    const bar = tierBar(cfg, scan);
+    const fitOk = fit >= bar.fitMin;
+    const timingOk = timing >= bar.timingMin;
     if (fitOk && timingOk) return 1;
     if (fitOk || timingOk) return 2;
     return 3;
@@ -579,7 +586,8 @@ const SCORING_CONFIG = {
     const timing = scoreTiming(input, result, cfg, reasons, now || Date.now());
     const fitScore = round1(fit.total);
     const timingScore = round1(timing.total);
-    const tier = tierFor(fitScore, timingScore, cfg);
+    const bar = tierBar(cfg, !!input.yc);
+    const tier = tierFor(fitScore, timingScore, cfg, !!input.yc);
     const play = choosePlay(input, result, fit, timing, cfg);
     const cmp = (v, min) => `${v} ${v >= min ? '≥' : '<'} ${min}`;
     const techDebtScore = Math.round((fit.parts.debt / cfg.fit.techDebt.maxPoints) * 100);
@@ -588,7 +596,7 @@ const SCORING_CONFIG = {
       timing: timingScore,
       combined: round1(fitScore + timingScore),
       tier,
-      tierReason: `Fit ${cmp(fitScore, cfg.tiers.fitMin)}, Timing ${cmp(timingScore, cfg.tiers.timingMin)}`,
+      tierReason: `Fit ${cmp(fitScore, bar.fitMin)}, Timing ${cmp(timingScore, bar.timingMin)}${input.yc ? ' (Scan bar)' : ''}`,
       play: play.name,
       pitch: play.pitch,
       // Top end-of-life findings (plain English) when that signal scored.

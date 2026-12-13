@@ -135,7 +135,7 @@ End-of-life thresholds live in `SCORING_CONFIG.endOfLife`; edit `below` to chang
 | Headcount growth | 2 | **Scan (YC) rows only, an estimate:** team size ÷ years since Demo Day (at least half a year), full at 25 people a year. YC has no headcount history, so a company that grew fast and then stalled still scores |
 | Recent activity | 2 | Repos pushed in the last 90 days (full at 100) and the share of repos active (full at 50%) |
 
-**Tier:** Tier 1 = Fit ≥ 7 and Timing ≥ 6. Tier 2 = Fit ≥ 7 or Timing ≥ 6. Tier 3 = everything else.
+**Tier:** Tier 1 = Fit ≥ 7 and Timing ≥ 6. Tier 2 = Fit ≥ 7 or Timing ≥ 6. Tier 3 = everything else. Scan (YC) rows use a Fit bar of 4 instead of 7 (`tiers.scan`): young startups rarely have legacy code, tech debt or public repos, so their Fit comes mostly from team size and AI coding tools.
 
 **Play:** each signal group gets a strength (its points as a share of its maximum), and the strongest group picks the play. Ties go in the order below. If no group reaches 40%, the play is Nurture.
 
