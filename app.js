@@ -33,6 +33,8 @@
     sort: { key: 'tier', dir: 'asc' },
     expanded: new Set(),
     running: false,
+    // True while Scan waits on Apollo, so a second click can't send another paid request.
+    discovering: false,
     controller: null,
     rate: {},
     // Results keyed by rowKey (lowercase org, or domain for Scan rows), so re-runs and duplicate rows don't spend API calls. Mirrored to localStorage.
@@ -529,7 +531,7 @@
 
   // Scan: Apollo discovery + enrichment through the Worker, then the usual per-account fetch and scoring.
   async function scan() {
-    if (state.running) return;
+    if (state.running || state.discovering) return;
     const worker = els.workerUrl.value.trim().replace(/\/+$/, '');
     if (!/^https:\/\/|^http:\/\/localhost[:/]/.test(worker)) {
       scanStatus('Enter your Cloudflare Worker URL (https://…). The README explains how to deploy it with your Apollo key.', true);
@@ -541,7 +543,8 @@
     let data = loadDiscovery(params);
     const cached = Boolean(data);
     if (!data) {
-      els.scan.disabled = true;
+      state.discovering = true;
+      updateControls();
       scanStatus('Searching Apollo for AI companies (1–500 employees, US)…');
       const headers = { 'content-type': 'application/json' };
       const code = els.accessCode.value.trim();
@@ -561,9 +564,10 @@
         try { localStorage.setItem(DISCOVERY_CACHE_KEY, JSON.stringify(data)); } catch (e) { /* storage full or disabled */ }
       } catch (e) {
         scanStatus(e.message, true);
-        els.scan.disabled = false;
-        updateControls();
         return;
+      } finally {
+        state.discovering = false;
+        updateControls();
       }
     }
     const seen = new Set();
@@ -1043,7 +1047,7 @@
     els.clearCache.disabled = state.running || !state.cache.size;
     els.exportBtn.disabled = state.running || !state.rows.some((r) => r.result);
     els.sample.disabled = state.running;
-    els.scan.disabled = state.running;
+    els.scan.disabled = state.running || state.discovering;
     els.file.disabled = state.running;
     els.text.readOnly = state.running;
   }
