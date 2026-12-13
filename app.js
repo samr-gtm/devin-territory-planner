@@ -12,10 +12,16 @@
   // Fetched results (never the token) are kept in this browser for this long, so re-runs and reloads skip the API.
   const RESULTS_CACHE_KEY = 'territory-planner:results';
   const RESULTS_CACHE_HOURS = 24;
+  // Apollo results from Scan (companies, not the access code) are reused for this long, so a repeat Scan costs no credits.
+  const DISCOVERY_CACHE_KEY = 'territory-planner:discovery';
+  const DISCOVERY_CACHE_DAYS = 7;
+  const WORKER_URL_KEY = 'territory-planner:worker-url';
+  const AI_TOOLS = S.SCORING_CONFIG.aiCodingTools;
   const $ = (id) => document.getElementById(id);
 
   const els = {
-    file: $('csv-file'), text: $('csv-text'), sample: $('load-sample'), parse: $('parse-status'),
+    workerUrl: $('worker-url'), accessCode: $('access-code'), scanLimit: $('scan-limit'), minGrowth: $('min-growth'), scan: $('scan'), scanStatus: $('scan-status'),
+    csvFallback: $('csv-fallback'), file: $('csv-file'), text: $('csv-text'), sample: $('load-sample'), parse: $('parse-status'),
     token: $('token'), rate: $('rate-status'), fetch: $('fetch'), stop: $('stop'), clearCache: $('clear-cache'), exportBtn: $('export'),
     banner: $('banner'), summary: $('summary'), table: $('results'),
     tierCounts: [1, 2, 3].map((t) => $(`count-tier-${t}`)), scoredCount: $('count-scored'), totalCount: $('count-total'),
@@ -29,7 +35,7 @@
     running: false,
     controller: null,
     rate: {},
-    // Results keyed by lowercase org, so re-runs and duplicate rows don't spend API calls. Mirrored to localStorage.
+    // Results keyed by rowKey (lowercase org, or domain for Scan rows), so re-runs and duplicate rows don't spend API calls. Mirrored to localStorage.
     cache: loadStoredResults(),
   };
 
@@ -43,6 +49,9 @@
     error: { label: 'Error', order: 2 },
     stopped: { label: 'Stopped', order: 4 },
   };
+
+  // Scan rows are keyed by company domain (their GitHub org is looked up later); CSV rows by GitHub org.
+  const rowKey = (input) => (input.domain ? `domain:${input.domain}` : input.github_org.toLowerCase());
 
   function loadStoredResults() {
     try {
@@ -151,10 +160,25 @@
   async function countOpenIssues(profile, token, signal, progress) {
     const qualifier = profile.type === 'Organization' ? 'org' : 'user';
     const url = `${API}/search/issues?q=${encodeURIComponent(`${qualifier}:${profile.login} is:issue is:open is:public`)}&per_page=1`;
+    const data = await search(url, token, signal, progress);
+    return { count: data.total_count, incomplete: Boolean(data.incomplete_results) };
+  }
+
+  // PRs opened by AI coding agents (SCORING_CONFIG.aiCodingTools bots) in the last 12 months. Repeated author: qualifiers are ORed.
+  async function countAgentPrs(profile, token, signal, progress) {
+    const bots = AI_TOOLS.flatMap((t) => t.bots || []);
+    if (!bots.length) return null;
+    const qualifier = profile.type === 'Organization' ? 'org' : 'user';
+    const since = new Date(Date.now() - 365 * 86400000).toISOString().slice(0, 10);
+    const q = `${qualifier}:${profile.login} is:pr is:public created:>=${since} ${bots.map((b) => `author:app/${b}`).join(' ')}`;
+    const data = await search(`${API}/search/issues?q=${encodeURIComponent(q)}&per_page=100`, token, signal, progress);
+    return L.countBotPrs(data.items, data.total_count, AI_TOOLS);
+  }
+
+  async function search(url, token, signal, progress) {
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
-        const { data } = await request(url, token, signal);
-        return { count: data.total_count, incomplete: Boolean(data.incomplete_results) };
+        return (await request(url, token, signal)).data;
       } catch (e) {
         // The search limit (10/min unauthenticated, 30/min with a token) resets every minute, so wait it out.
         const waitMs = e.kind === 'rate_limit' && e.resource === 'search' ? e.reset * 1000 - Date.now() + 1000 : -1;
@@ -267,6 +291,22 @@
       dependencies = { reposSampled: 0, manifests: 0, packages: 0, checked: 0, outdated: 0, share: 0, examples: [], repos: [], error: e.message };
     }
 
+    progress('Checking AI coding tools');
+    let aiTools;
+    try {
+      aiTools = await L.scanAiTools(repos, { fetchText: (u) => fetchPublic(u, signal, 'text'), now: Date.now() }, AI_TOOLS, S.SCORING_CONFIG.fit.aiAdoption.configFiles.maxRepos);
+    } catch (e) {
+      if (e.name === 'AbortError') throw e;
+      aiTools = { reposScanned: 0, reposWithTools: 0, share: 0, byTool: {}, examples: [], error: e.message };
+    }
+    let botPrs;
+    try {
+      botPrs = await countAgentPrs(profile, token, signal, progress);
+    } catch (e) {
+      if (e.kind === 'auth' || e.name === 'AbortError') throw e;
+      botPrs = { error: e.kind === 'rate_limit' ? 'GitHub search rate limit' : e.message };
+    }
+
     return {
       login: profile.login,
       type: profile.type,
@@ -284,10 +324,66 @@
         name: x.name, description: x.description, topics: x.topics, language: x.language, size: x.size, pushed_at: x.pushed_at,
       })),
       dependencies,
+      aiTools,
+      botPrs,
       languageRepoCount: langRepos.length,
       languageSkipped,
       fetchedAt: new Date(),
     };
+  }
+
+  // A company found by Scan: match its GitHub org by website, then add its public job board. CSV rows go straight to fetchSignals.
+  async function fetchAccount(input, token, signal, progress) {
+    if (!input.domain) return fetchSignals(input.github_org, token, signal, progress);
+    let org = input.github_org;
+    if (!org) {
+      progress('Finding GitHub org');
+      org = await findGithubOrg(input, token, signal, progress);
+    }
+    const result = org ? await fetchSignals(org, token, signal, progress) : noGithubSignals(input);
+    progress('Checking job boards');
+    try {
+      result.jobs = await L.findJobBoard(input.company, input.domain, { fetchJson: (u) => fetchPublic(u, signal, 'json') }, AI_TOOLS);
+    } catch (e) {
+      if (e.name === 'AbortError') throw e;
+      result.jobs = { error: e.message };
+    }
+    return result;
+  }
+
+  // GitHub signals for a company with no matching org: all neutral, so it is scored on Apollo and job-board signals alone.
+  function noGithubSignals(input) {
+    return {
+      login: null, noGithub: `No public GitHub org with ${input.domain} as its website`,
+      publicRepos: 0, activeRepos: 0, stars: 0, openIssues: 0, languages: [], languageTotals: {}, languagesExact: true,
+      repoFacts: [], dependencies: null, aiTools: null, botPrs: null, languageRepoCount: 0, languageSkipped: 0, fetchedAt: new Date(),
+    };
+  }
+
+  // Tries likely logins, then GitHub's org search by name; only an org whose profile website is on the company's domain counts.
+  async function findGithubOrg(input, token, signal, progress) {
+    const profiles = [];
+    const tried = new Set();
+    const check = async (login) => {
+      if (tried.has(login.toLowerCase())) return null;
+      tried.add(login.toLowerCase());
+      try {
+        profiles.push((await request(`${API}/users/${encodeURIComponent(login)}`, token, signal)).data);
+      } catch (e) {
+        if (e.kind !== 'not_found') throw e;
+      }
+      return L.matchGithubOrg(input.domain, profiles);
+    };
+    for (const login of L.orgCandidates(input.company, input.domain).slice(0, 3)) {
+      const hit = await check(login);
+      if (hit) return hit;
+    }
+    const data = await search(`${API}/search/users?q=${encodeURIComponent(`${input.company} type:org`)}&per_page=5`, token, signal, progress);
+    for (const item of (data.items || []).slice(0, 3)) {
+      const hit = await check(item.login);
+      if (hit) return hit;
+    }
+    return null;
   }
 
   // ---------- Running ----------
@@ -318,7 +414,7 @@
     const targets = Array.isArray(only) ? only : state.rows.filter((r) => needsFetch(r, token));
     if (!targets.length) return;
     targets.forEach((r) => {
-      if (Array.isArray(only) || (token && r.result && !r.result.languagesExact)) state.cache.delete(r.input.github_org.toLowerCase());
+      if (Array.isArray(only) || (token && r.result && !r.result.languagesExact)) state.cache.delete(rowKey(r.input));
     });
 
     state.running = true;
@@ -334,14 +430,14 @@
     const queue = targets.slice();
 
     async function processRow(row) {
-      const key = row.input.github_org.toLowerCase();
+      const key = rowKey(row.input);
       row.status = 'loading';
       scheduleRender();
       try {
         if (!freshCached(key)) {
           if (!inflight.has(key)) {
-            inflight.set(key, fetchSignals(row.input.github_org, token, signal, (msg) => {
-              state.rows.filter((r) => r.input.github_org.toLowerCase() === key && r.status === 'loading').forEach((r) => { r.message = msg; });
+            inflight.set(key, fetchAccount(row.input, token, signal, (msg) => {
+              state.rows.filter((r) => rowKey(r.input) === key && r.status === 'loading').forEach((r) => { r.message = msg; });
               scheduleRender();
             }));
           }
@@ -351,7 +447,7 @@
         row.result = state.cache.get(key);
         row.status = 'done';
         row.message = '';
-        state.rows.forEach((r) => { if (r.status === 'done' && r.input.github_org.toLowerCase() === key) r.result = row.result; });
+        state.rows.forEach((r) => { if (r.status === 'done' && rowKey(r.input) === key) r.result = row.result; });
       } catch (e) {
         if (e.name === 'AbortError') { row.status = 'stopped'; row.message = ''; }
         else if (e.kind === 'not_found') { row.status = 'not_found'; row.message = e.message; row.result = null; saveStoredResults([key]); }
@@ -403,6 +499,92 @@
 
   // ---------- Input ----------
 
+  function setRows(companies) {
+    state.expanded.clear();
+    state.rows = companies.map((input, id) => {
+      const cached = freshCached(rowKey(input));
+      return { id, input, status: cached ? 'done' : 'pending', message: '', result: cached || null };
+    });
+  }
+
+  function scanStatus(msg, isError) {
+    els.scanStatus.textContent = '';
+    if (!msg) return;
+    const p = document.createElement('div');
+    if (isError) p.className = 'err';
+    p.textContent = msg;
+    els.scanStatus.append(p);
+  }
+
+  function loadDiscovery(params) {
+    try {
+      const d = JSON.parse(localStorage.getItem(DISCOVERY_CACHE_KEY) || 'null');
+      if (!d || d.params.limit !== params.limit || d.params.minGrowthPct !== params.minGrowthPct || d.params.worker !== params.worker) return null;
+      if (!(Date.now() - d.fetchedAt < DISCOVERY_CACHE_DAYS * 86400e3) || !Array.isArray(d.companies)) return null;
+      return d;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  // Scan: Apollo discovery + enrichment through the Worker, then the usual per-account fetch and scoring.
+  async function scan() {
+    if (state.running) return;
+    const worker = els.workerUrl.value.trim().replace(/\/+$/, '');
+    if (!/^https:\/\/|^http:\/\/localhost[:/]/.test(worker)) {
+      scanStatus('Enter your Cloudflare Worker URL (https://…). The README explains how to deploy it with your Apollo key.', true);
+      els.workerUrl.focus();
+      return;
+    }
+    try { localStorage.setItem(WORKER_URL_KEY, worker); } catch (e) { /* storage disabled */ }
+    const params = { limit: Number(els.scanLimit.value), minGrowthPct: Number(els.minGrowth.value) || 0, worker };
+    let data = loadDiscovery(params);
+    const cached = Boolean(data);
+    if (!data) {
+      els.scan.disabled = true;
+      scanStatus('Searching Apollo for AI companies (1–500 employees, US)…');
+      const headers = { 'content-type': 'application/json' };
+      const code = els.accessCode.value.trim();
+      if (code) headers['x-access-code'] = code;
+      try {
+        let res;
+        try {
+          res = await fetch(`${worker}/discover`, { method: 'POST', headers, body: JSON.stringify({ limit: params.limit, minGrowthPct: params.minGrowthPct }) });
+        } catch (e) {
+          throw new Error(`Could not reach the Worker at ${worker}. Check the URL and that this site's origin is in its ALLOWED_ORIGINS.`);
+        }
+        const body = await res.json().catch(() => ({}));
+        if (res.status === 401) throw new Error('The Worker rejected the access code.');
+        if (res.status === 429) throw new Error('Apollo rate limit reached. Wait a minute and Scan again.');
+        if (!res.ok) throw new Error(`Worker error (${res.status}): ${body.error || res.statusText}`);
+        data = { params, fetchedAt: Date.now(), companies: body.companies || [], credits: body.credits, total: body.pagination ? body.pagination.total_entries : null };
+        try { localStorage.setItem(DISCOVERY_CACHE_KEY, JSON.stringify(data)); } catch (e) { /* storage full or disabled */ }
+      } catch (e) {
+        scanStatus(e.message, true);
+        els.scan.disabled = false;
+        updateControls();
+        return;
+      }
+    }
+    const seen = new Set();
+    const companies = data.companies.map(L.companyFromApollo).filter((c) => c.domain && !seen.has(c.domain) && seen.add(c.domain));
+    const skipped = data.companies.length - companies.length;
+    const n = companies.length;
+    scanStatus(`${n} compan${n === 1 ? 'y' : 'ies'} found${data.total ? ` of ${data.total.toLocaleString()} matches` : ''}`
+      + `${cached ? `, saved ${ago(data.fetchedAt)} (no Apollo credits used; Clear cache to search again)` : data.credits ? `, about ${data.credits} Apollo credits used` : ''}`
+      + `${skipped ? `. ${skipped} without a website or duplicated were skipped` : ''}.`
+      + `${n && !els.token.value.trim() ? ' Add a GitHub token below: each company takes about 10 GitHub requests and the free limit is 60 per hour.' : ''}`);
+    els.csvFallback.open = false;
+    setRows(companies);
+    hideBanner();
+    updateControls();
+    scheduleRender();
+    if (n) run();
+  }
+
+  els.scan.addEventListener('click', scan);
+  try { els.workerUrl.value = localStorage.getItem(WORKER_URL_KEY) || ''; } catch (e) { /* storage disabled */ }
+
   function setRowsFromText(text) {
     const parsed = L.parseCompanies(text);
     els.parse.textContent = '';
@@ -418,11 +600,7 @@
       const n = parsed.companies.length;
       p.textContent = `${n} compan${n === 1 ? 'y' : 'ies'} loaded${parsed.warnings.length ? `, ${parsed.warnings.length} warning${parsed.warnings.length === 1 ? '' : 's'}:` : '.'}`;
       els.parse.append(p);
-      state.expanded.clear();
-      state.rows = parsed.companies.map((input, id) => {
-        const cached = freshCached(input.github_org.toLowerCase());
-        return { id, input, status: cached ? 'done' : 'pending', message: '', result: cached || null };
-      });
+      setRows(parsed.companies);
     }
     if (parsed.warnings.length) {
       const ul = document.createElement('ul');
@@ -483,7 +661,7 @@
   els.fetch.addEventListener('click', () => run());
   els.clearCache.addEventListener('click', () => {
     state.cache.clear();
-    try { localStorage.removeItem(RESULTS_CACHE_KEY); } catch (e) { /* storage disabled */ }
+    try { localStorage.removeItem(RESULTS_CACHE_KEY); localStorage.removeItem(DISCOVERY_CACHE_KEY); } catch (e) { /* storage disabled */ }
     state.rows.forEach((r) => { if (r.status === 'done') { r.status = 'pending'; r.result = null; r.message = ''; } });
     state.expanded.clear();
     updateControls();
@@ -539,8 +717,9 @@
       },
     },
     {
-      key: 'github_org', label: 'GitHub org', cls: 'org', value: (row) => row.input.github_org,
+      key: 'github_org', label: 'GitHub org', cls: 'org', value: (row) => r(row).login || row.input.github_org,
       cell: (row) => {
+        if (!r(row).login && !row.input.github_org) return row.result ? approx('none found', r(row).noGithub || '') : muted(row.input.domain || '');
         const a = document.createElement('a');
         a.href = `https://github.com/${encodeURIComponent(r(row).login || row.input.github_org)}`;
         a.target = '_blank'; a.rel = 'noopener noreferrer';
@@ -586,6 +765,40 @@
         wrap.append(head, body);
         return wrap;
       },
+    },
+    {
+      key: 'growth', label: 'Headcount growth (12m)', num: true, value: (row) => growth12(row),
+      cell: (row) => {
+        const g = growth12(row);
+        if (g === null) return text('');
+        const s = text(`${g > 0 ? '+' : ''}${Math.round(g)}%`);
+        if (row.input.apollo.employees) s.title = `About ${num(row.input.apollo.employees)} employees (Apollo)`;
+        return s;
+      },
+    },
+    {
+      key: 'engRoles', label: 'Open eng roles', num: true, value: (row) => (r(row).jobs && !r(row).jobs.error ? r(row).jobs.engineering : null),
+      cell: (row) => {
+        const j = r(row).jobs;
+        if (!j) return text(row.input.domain && row.result ? '—' : '');
+        if (j.error) return approx('—', `Job board could not be checked: ${j.error}`);
+        const s = text(num(j.engineering));
+        s.title = `${j.engineering} engineering of ${j.total} open roles on ${j.source} (${j.slug})${j.examples.length ? `: ${j.examples.join('; ')}` : ''}`;
+        return s;
+      },
+    },
+    {
+      key: 'lastRound', label: 'Last round', value: (row) => (row.input.apollo && Date.parse(row.input.apollo.latestFundingDate)) || null,
+      cell: (row) => {
+        const a = row.input.apollo;
+        const at = a && Date.parse(a.latestFundingDate);
+        if (!at) return text('');
+        return text(`${a.latestFundingStage || 'Round'} · ${new Date(at).toLocaleDateString([], { month: 'short', year: 'numeric' })}`);
+      },
+    },
+    {
+      key: 'aiTools', label: 'AI coding tools', cls: 'langs', value: (row) => (row.score ? row.score.aiTools.length : null),
+      cell: (row) => (row.score && row.score.aiTools.length ? text(row.score.aiTools.join(', ')) : text('')),
     },
     { key: 'eng_headcount', label: 'Eng headcount', num: true, value: (row) => row.input.eng_headcount, cell: (row) => text(num(row.input.eng_headcount)) },
     { key: 'hiring_engineers', label: 'Hiring eng', value: (row) => row.input.hiring_engineers, cell: (row) => text(row.input.hiring_engineers) },
@@ -647,6 +860,12 @@
     },
     { key: 'notes', label: 'Notes', cls: 'notes', value: (row) => row.input.notes, cell: (row) => text(row.input.notes) },
   ];
+
+  function growth12(row) {
+    const a = row.input.apollo;
+    if (!a) return null;
+    return typeof a.growth12 === 'number' ? a.growth12 : typeof a.growth6 === 'number' ? a.growth6 * 2 : null;
+  }
 
   function text(v) { const s = document.createElement('span'); s.textContent = v === null || v === undefined ? '' : String(v); return s; }
   function muted(v) { const s = text(v); s.className = 'muted'; return s; }
@@ -747,7 +966,7 @@
       const td = document.createElement('td');
       td.colSpan = COLUMNS.length;
       td.className = 'empty-row';
-      td.textContent = 'Load a CSV above to get started.';
+      td.textContent = 'Click Scan above to find companies, or load a CSV.';
       tr.append(td);
       tbody.append(tr);
     }
@@ -824,13 +1043,16 @@
     els.clearCache.disabled = state.running || !state.cache.size;
     els.exportBtn.disabled = state.running || !state.rows.some((r) => r.result);
     els.sample.disabled = state.running;
+    els.scan.disabled = state.running;
     els.file.disabled = state.running;
     els.text.readOnly = state.running;
   }
 
   function exportCSV() {
     updateScores();
-    const header = ['company', 'github_org', 'tier', 'fit', 'timing', 'play', 'pitch', 'tech_debt_score', 'outreach_draft', 'eng_headcount', 'hiring_engineers', 'recent_funding', 'public_repos',
+    const header = ['company', 'github_org', 'tier', 'fit', 'timing', 'play', 'pitch', 'tech_debt_score', 'outreach_draft',
+      'domain', 'employees', 'headcount_growth_12m_pct', 'open_eng_roles', 'job_board', 'latest_funding_stage', 'latest_funding_date', 'ai_coding_tools', 'existing_devin_user',
+      'eng_headcount', 'hiring_engineers', 'recent_funding', 'public_repos',
       'active_repos_90d', 'open_issues', 'open_issues_note', 'outdated_deps_share', 'deps_checked', 'eol_findings', 'stars', 'top_languages', 'languages_method', 'status', 'notes'];
     header.push('fit_reasons', 'timing_reasons');
     const byTier = (a, b) => a.score.tier - b.score.tier || b.score.combined - a.score.combined || a.id - b.id;
@@ -840,10 +1062,14 @@
     const lines = [header].concat(state.rows.filter((row) => row.score).sort(byTier).map((row) => {
       const res = r(row);
       return [
-        row.input.company, row.input.github_org,
+        row.input.company, res.login || row.input.github_org,
         row.score ? row.score.tier : '', row.score ? row.score.fit : '', row.score ? row.score.timing : '',
         row.score ? row.score.play : '', row.score ? row.score.pitch : '',
         row.score.techDebtScore, row.score.outreachDraft,
+        row.input.domain || '', row.input.apollo ? row.input.apollo.employees : '', growth12(row) ?? '',
+        res.jobs && !res.jobs.error ? res.jobs.engineering : '', res.jobs && !res.jobs.error ? `${res.jobs.source}:${res.jobs.slug}` : '',
+        row.input.apollo ? row.input.apollo.latestFundingStage || '' : '', row.input.apollo && row.input.apollo.latestFundingDate ? row.input.apollo.latestFundingDate.slice(0, 10) : '',
+        row.score.aiTools.join('; '), row.score.existingDevinUser ? 'Y' : '',
         row.input.eng_headcount, row.input.hiring_engineers, row.input.recent_funding,
         res.publicRepos, res.activeRepos, res.openIssues, res.openIssuesIncomplete ? 'partial_search_result' : res.openIssuesIncludePrs ? 'includes_prs' : '',
         res.dependencies && res.dependencies.checked ? Math.round(res.dependencies.share * 100) / 100 : '', res.dependencies ? res.dependencies.checked : '',

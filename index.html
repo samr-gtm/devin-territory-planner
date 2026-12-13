@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Territory planner: GitHub signals</title>
+  <title>Territory planner: find and score AI companies</title>
   <meta name="referrer" content="no-referrer">
   <link rel="stylesheet" href="styles.css">
 </head>
@@ -13,7 +13,7 @@
       <span class="brand-mark" aria-hidden="true"></span>
       <div>
         <h1>Territory planner</h1>
-        <p class="topbar-sub">Score accounts on public GitHub signals, then work the best ones first</p>
+        <p class="topbar-sub">Find AI companies that are growing, score them on public signals, then work the best ones first</p>
       </div>
     </div>
   </header>
@@ -33,23 +33,60 @@
     <section class="panel" aria-labelledby="input-title">
       <div class="panel-head">
         <h2 id="input-title"><span class="step">1</span>Companies</h2>
+      </div>
+      <p class="hint">Scan finds US companies tagged AI, machine learning, LLM or AI-native with 1–500 employees in Apollo, then checks each one's public GitHub org, job board and AI coding tools, and scores it. Apollo is called through your Cloudflare Worker, which holds the API key (see README).</p>
+      <div class="input-grid scan-grid">
+        <label class="field field-wide">
+          <span>Worker URL</span>
+          <input type="url" id="worker-url" spellcheck="false" placeholder="https://territory-planner-apollo.&lt;you&gt;.workers.dev">
+        </label>
+        <label class="field">
+          <span>Access code <span class="optional">if the Worker has one</span></span>
+          <input type="password" id="access-code" autocomplete="off" spellcheck="false">
+        </label>
+        <label class="field">
+          <span>Companies</span>
+          <select id="scan-limit">
+            <option value="10">10 (about 11 Apollo credits)</option>
+            <option value="25" selected>25 (about 26 credits)</option>
+            <option value="50">50 (about 51 credits)</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Min. 12-month headcount growth</span>
+          <select id="min-growth">
+            <option value="0">Any</option>
+            <option value="10" selected>10%</option>
+            <option value="20">20%</option>
+            <option value="40">40%</option>
+          </select>
+        </label>
+      </div>
+      <div class="row-actions scan-actions">
+        <button type="button" id="scan" class="btn btn-primary">Scan</button>
+        <span class="hint" id="scan-note">Apollo results are saved in this browser for 7 days, so the same Scan again uses no credits.</span>
+      </div>
+      <div id="scan-status" class="status-box" role="status" aria-live="polite"></div>
+
+      <details class="csv-fallback" id="csv-fallback">
+        <summary>Use a CSV instead</summary>
         <div class="row-actions">
           <button type="button" id="load-sample" class="btn">Load sample</button>
           <a class="btn" href="sample-companies.csv" download>Download sample CSV</a>
         </div>
-      </div>
-      <p class="hint">Columns: <code>company</code>, <code>github_org</code> (required), <code>eng_headcount</code>, <code>hiring_engineers</code> (Y/N), <code>recent_funding</code> (Y/N), <code>notes</code> (optional). The first row must be the header.</p>
-      <div class="input-grid">
-        <label class="field">
-          <span>Upload CSV</span>
-          <input type="file" id="csv-file" accept=".csv,text/csv">
-        </label>
-        <label class="field field-wide">
-          <span>Or paste CSV</span>
-          <textarea id="csv-text" rows="6" spellcheck="false" placeholder="company,github_org,eng_headcount,hiring_engineers,recent_funding,notes&#10;Netflix,Netflix,,,,NASDAQ: NFLX"></textarea>
-        </label>
-      </div>
-      <div id="parse-status" class="status-box" role="status" aria-live="polite"></div>
+        <p class="hint">Columns: <code>company</code>, <code>github_org</code> (required), <code>eng_headcount</code>, <code>hiring_engineers</code> (Y/N), <code>recent_funding</code> (Y/N), <code>notes</code> (optional). The first row must be the header.</p>
+        <div class="input-grid">
+          <label class="field">
+            <span>Upload CSV</span>
+            <input type="file" id="csv-file" accept=".csv,text/csv">
+          </label>
+          <label class="field field-wide">
+            <span>Or paste CSV</span>
+            <textarea id="csv-text" rows="6" spellcheck="false" placeholder="company,github_org,eng_headcount,hiring_engineers,recent_funding,notes&#10;Netflix,Netflix,,,,NASDAQ: NFLX"></textarea>
+          </label>
+        </div>
+        <div id="parse-status" class="status-box" role="status" aria-live="polite"></div>
+      </details>
     </section>
 
     <section class="panel" aria-labelledby="token-title">
@@ -79,7 +116,7 @@
           <tbody></tbody>
         </table>
       </div>
-      <p class="hint">Sorted by tier, then Fit + Timing. Fit (0–10) scores engineering scale, legacy languages and issue backlog; Timing (0–10) scores hiring, funding and recent activity. Tier 1: Fit ≥ 7 and Timing ≥ 6; Tier 2: either; Tier 3: neither. Click ▸ to see why a row scored as it did. Weights are in <code>scoring.js</code>.</p>
+      <p class="hint">Sorted by tier, then Fit + Timing. Fit (0–10) scores engineering scale, legacy languages, tech debt and AI coding tool adoption; Timing (0–10) scores engineering hiring, funding recency, headcount growth and recent activity. Tier 1: Fit ≥ 7 and Timing ≥ 6; Tier 2: either; Tier 3: neither. Click ▸ to see why a row scored as it did. Weights are in <code>scoring.js</code>.</p>
       <p class="hint">Open issues excludes pull requests. Active repos were pushed to in the last 90 days. Stars and active repos cover all public repos; languages skip forks and empty repos. Outdated deps and end-of-life versions come from root files of up to 30 sampled repos. Click a column header to sort.</p>
       <p class="hint">Results are saved in this browser for 24 hours, so a re-run or reload is instant; the token is not. <strong>Scan</strong> / <strong>Rescan</strong> next to a company fetches just that account live. To open the planner on one account, add <code>?scan=&lt;github_org&gt;</code> to the URL.</p>
     </section>

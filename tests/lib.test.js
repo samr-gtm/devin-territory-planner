@@ -278,3 +278,78 @@ test('restoreResults keeps fresh saved results, revives dates and drops stale or
     assert.strictEqual(L.restoreResults(bad, now, day).size, 0, String(bad));
   }
 });
+
+const SCORING = require('../scoring.js').SCORING_CONFIG;
+
+test('companyFromApollo maps search + enrichment fields to a planner row', () => {
+  const c = L.companyFromApollo({
+    id: '5e66b6381e05b4008c8331b8', name: 'Acme AI', website_url: 'http://www.acme.ai', primary_domain: 'acme.ai',
+    estimated_num_employees: 140, departmental_head_count: { engineering: 55, sales: 10 },
+    organization_headcount_six_month_growth: 12.3, organization_headcount_twelve_month_growth: 24.6,
+    latest_funding_stage: 'Series B', funding_events: [{ date: '2026-03-01T00:00:00.000+00:00', type: 'Series B' }, { date: '2024-01-01', type: 'Seed' }],
+    city: 'San Francisco', state: 'California',
+  });
+  assert.strictEqual(c.company, 'Acme AI');
+  assert.strictEqual(c.github_org, '');
+  assert.strictEqual(c.eng_headcount, 55);
+  assert.strictEqual(c.domain, 'acme.ai');
+  assert.strictEqual(c.apollo.growth12, 24.6);
+  assert.strictEqual(c.apollo.latestFundingDate, '2026-03-01T00:00:00.000+00:00');
+  assert.strictEqual(c.apollo.latestFundingStage, 'Series B');
+  assert.strictEqual(L.companyFromApollo({ name: 'X', departmental_head_count: { engineering: 0 } }).eng_headcount, null);
+});
+
+test('GitHub org match needs the org website on the company domain', () => {
+  const profiles = [
+    { login: 'acme', type: 'Organization', blog: 'https://acme.com' },
+    { login: 'acme-ai', type: 'Organization', blog: 'www.acme.ai/' },
+  ];
+  assert.strictEqual(L.matchGithubOrg('acme.ai', profiles), 'acme-ai');
+  assert.strictEqual(L.matchGithubOrg('acme.io', profiles), null);
+  assert.strictEqual(L.matchGithubOrg('acme.ai', [{ login: 'acme', type: 'User', blog: 'acme.ai' }]), null);
+  assert.deepStrictEqual(L.orgCandidates('Hugging Face, Inc.', 'huggingface.co').slice(0, 2), ['huggingface', 'hugging-face']);
+});
+
+test('engineering roles exclude sales and support engineers', () => {
+  const titles = ['Senior Software Engineer', 'Member of Technical Staff', 'Solutions Engineer', 'Sales Engineer', 'Account Executive', 'ML Researcher'];
+  assert.deepStrictEqual(titles.filter((title) => L.isEngineeringJob({ title, department: '' })), ['Senior Software Engineer', 'Member of Technical Staff']);
+  assert.ok(L.isEngineeringJob({ title: 'Research Scientist', department: 'Engineering' }));
+});
+
+test('job boards: first board with jobs wins; AI tool mentions are counted per post', async () => {
+  const io = {
+    fetchJson: async (url) => {
+      if (url.startsWith('https://api.ashbyhq.com/posting-api/job-board/acme')) {
+        return { jobs: [
+          { title: 'Backend Engineer', department: 'Engineering', descriptionPlain: 'We use Cursor and Claude Code daily.' },
+          { title: 'Frontend Engineer', department: 'Engineering', descriptionPlain: 'Experience with Copilot is a plus.' },
+          { title: 'Account Executive', department: 'Sales', descriptionPlain: 'cursor-free role' },
+          { title: 'Hidden', isListed: false, descriptionPlain: '' },
+        ] };
+      }
+      return null;
+    },
+  };
+  const j = await L.findJobBoard('Acme AI', 'acme.ai', io, SCORING.aiCodingTools);
+  assert.strictEqual(j.source, 'Ashby');
+  assert.strictEqual(j.total, 3);
+  assert.strictEqual(j.engineering, 2);
+  assert.deepStrictEqual(j.aiMentions.map((m) => m.tool).sort(), ['Claude Code', 'Cursor', 'GitHub Copilot']);
+  assert.strictEqual(await L.findJobBoard('Nobody', 'nobody.ai', { fetchJson: async () => null }, SCORING.aiCodingTools), null);
+});
+
+test('scanAiTools finds tool config files in recently pushed repos only', async () => {
+  const now = Date.parse('2026-12-01');
+  const repo = (name, pushed, o) => ({ name, full_name: `acme/${name}`, default_branch: 'main', size: 10, pushed_at: pushed, ...o });
+  const repos = [repo('api', '2026-11-20'), repo('web', '2026-11-10'), repo('old', '2023-01-01'), repo('fork', '2026-11-25', { fork: true })];
+  const files = new Set(['https://raw.githubusercontent.com/acme/api/main/CLAUDE.md', 'https://raw.githubusercontent.com/acme/api/main/AGENTS.md', 'https://raw.githubusercontent.com/acme/old/main/.cursorrules']);
+  const s = await L.scanAiTools(repos, { now, fetchText: async (url) => (files.has(url) ? 'x' : null) }, SCORING.aiCodingTools, 10);
+  assert.strictEqual(s.reposScanned, 2);
+  assert.strictEqual(s.reposWithTools, 1);
+  assert.deepStrictEqual(s.byTool, { 'Claude Code': 1, Codex: 1 });
+});
+
+test('countBotPrs groups agent PRs by tool', () => {
+  const items = [{ user: { login: 'devin-ai-integration[bot]' } }, { user: { login: 'copilot-swe-agent[bot]' } }, { user: { login: 'devin-ai-integration[bot]' } }, { user: { login: 'someone' } }];
+  assert.deepStrictEqual(L.countBotPrs(items, 4, SCORING.aiCodingTools), { total: 4, byTool: { Devin: 2, 'GitHub Copilot': 1 }, sampled: 4 });
+});

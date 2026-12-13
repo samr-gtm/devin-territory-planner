@@ -1,10 +1,47 @@
 # devin-territory-planner
 
-A static web app for territory planning: upload a list of companies and their GitHub orgs, and it pulls public engineering signals for each one from the GitHub REST API into a sortable table.
+A static web app for territory planning. **Scan** finds US AI companies with 1–500 employees in Apollo, checks each one's public GitHub org, job board and AI coding tools, and scores and tiers them. A CSV of companies and GitHub orgs still works as a fallback.
 
 **Live:** https://samr-gtm.github.io/devin-territory-planner/
 
-Plain HTML, CSS and JavaScript. No build step, no backend, no dependencies.
+Plain HTML, CSS and JavaScript. No build step and no dependencies. The only server piece is a one-file Cloudflare Worker that holds the Apollo API key for Scan.
+
+## Scan: find and score AI companies
+
+One click runs discovery, enrichment and scoring:
+
+1. **Discovery (Apollo, through the Worker):** Company Search with `q_organization_keyword_tags` = artificial intelligence, machine learning, llm, ai-native, generative ai; `organization_num_employees_ranges` = 1–500; `organization_locations` = United States; optionally a minimum 12-month headcount growth.
+2. **Enrichment (Apollo, through the Worker):** Bulk Company Enrichment adds 6- and 12-month headcount growth, engineering headcount, the latest funding round and the website domain.
+3. **Public signals (browser):** for each company,
+   - the GitHub org whose profile website is on the company's domain (likely logins first, then GitHub's org search; a name match alone is not accepted). With no match, GitHub signals score 0 and the company is scored on the rest;
+   - the usual GitHub signals and Tech debt scan;
+   - AI coding tool files in the 10 most recently pushed repos, and PRs opened by AI coding agents in the last 12 months;
+   - open roles on the company's public Greenhouse, Lever or Ashby job board, matched by domain or name.
+4. **Scoring:** the same Fit, Timing, tier, play and outreach rules as CSV rows. Rows fill in as each company finishes.
+
+**Sources:** Apollo's API and public APIs only (GitHub REST, raw.githubusercontent.com, deps.dev and the Greenhouse, Lever and Ashby job-board APIs). Nothing is scraped, and no LinkedIn data is used.
+
+**Apollo credits:** Company Search is 1 credit per page (up to 100 companies) and enrichment is 1 credit per company, so a 25-company Scan costs about 26 credits. Apollo results are saved in the browser for 7 days, so running the same Scan again costs nothing; **Clear cache** forgets them.
+
+**GitHub requests:** each company takes about 10 GitHub requests (finding the org plus its signals). Paste a GitHub token for anything over a handful of companies: the unauthenticated limit is 60 per hour.
+
+### Set up the Worker
+
+Apollo doesn't accept calls from a browser page, and a key in page code would be public, so the key lives in a Cloudflare Worker ([`worker/worker.js`](worker/worker.js)). It only exposes `POST /discover` and `POST /jobs`, only answers the origins in `ALLOWED_ORIGINS`, and returns a trimmed set of company fields.
+
+```bash
+cd worker
+npx wrangler login
+npx wrangler secret put APOLLO_API_KEY      # an Apollo API key with search + enrichment access
+npx wrangler secret put ACCESS_CODE         # optional: callers must send this code, so a found Worker URL can't spend your credits
+npx wrangler deploy                          # prints https://territory-planner-apollo.<you>.workers.dev
+```
+
+Edit `ALLOWED_ORIGINS` in [`worker/wrangler.toml`](worker/wrangler.toml) if you serve the planner from somewhere other than GitHub Pages or `http://localhost:8080`. Then paste the Worker URL (and the access code, if set) into the planner. The URL is remembered in the browser; the access code is not.
+
+### CSV fallback
+
+Click **Use a CSV instead** to upload or paste a CSV, as before (see [Input](#input)). CSV rows get the new AI coding tool signal from their GitHub org. Hiring and funding come from the CSV's Y/N columns, and headcount growth is only available through Scan.
 
 ## Demo: scan one account live
 
@@ -85,9 +122,10 @@ All weights and thresholds are in the `SCORING_CONFIG` object at the top of [`sc
 
 | Signal | Max points | How it scores |
 |---|---|---|
-| Engineering scale | 4 | Public repos (2) and `eng_headcount` (2), log-scaled, full at 500 repos / 2,000 engineers. If headcount is blank, repos carry all 4 points |
-| Legacy and migration | 4 | Share of code in weighted legacy languages (Java, COBOL, PHP, Perl, VB, Fortran, …), full at 40% (2.5). Python repos last pushed before 2020, as a proxy for Python 2 (0.5). AngularJS repos matched by name, description or topic (0.5). Repos over 100 MB in a legacy language (1). Capped at 4 |
+| Engineering scale | 3 | Public repos (1.5) and engineering headcount (1.5; `eng_headcount`, or Apollo's engineering department count for Scan), log-scaled, full at 500 repos / 2,000 engineers. If headcount is blank, repos carry all 3 points |
+| Legacy and migration | 3 | Share of code in weighted legacy languages (Java, COBOL, PHP, Perl, VB, Fortran, …), full at 40% (2). Python repos last pushed before 2020, as a proxy for Python 2 (0.5). AngularJS repos matched by name, description or topic (0.5). Repos over 100 MB in a legacy language (1). Capped at 3 |
 | Tech debt | 2 | Open issues per public repo, full at 15 (1). Share of dependencies a major version behind, full at 50%; needs 10 checked dependencies (1). End-of-life versions: flagged repos ÷ scanned repos, where an active repo counts 1 and an inactive one 0.25, full at 30%; needs 3 scanned repos (1). Capped at 2. Missing data scores 0 with the reason shown, so accounts without public repos are not penalized |
+| AI coding tool adoption | 2 | Share of the 10 most recently pushed repos with a tool file such as `CLAUDE.md`, `AGENTS.md`, `.cursorrules`, `.github/copilot-instructions.md` or `.windsurfrules`, full at 30%; needs 2 repos (1). PRs opened by AI coding agents (Copilot agent, Devin, Claude, Cursor, Jules) in the last 12 months, full at 10 (0.5). Job posts naming an AI coding tool, full at 2 posts (0.5). The tool list is `SCORING_CONFIG.aiCodingTools`. Accounts with Devin PRs are labelled "Existing Devin user" in the pitch |
 
 End-of-life thresholds live in `SCORING_CONFIG.endOfLife`; edit `below` to change what counts as outdated:
 
@@ -104,11 +142,12 @@ End-of-life thresholds live in `SCORING_CONFIG.endOfLife`; edit `below` to chang
 
 **Timing (0–10): is there a reason to reach out now?**
 
-| Signal | Max points |
-|---|---|
-| `hiring_engineers` = Y | 4 |
-| `recent_funding` = Y | 3 |
-| Recent activity: repos pushed in the last 90 days (full at 100) and the share of repos active (full at 50%) | 3 |
+| Signal | Max points | How it scores |
+|---|---|---|
+| Engineering hiring | 3 | Open engineering roles on the public job board ÷ engineering headcount, full at 15 per 100 engineers; or the count, full at 10, when headcount is unknown. Sales, solutions and support engineers don't count. `hiring_engineers` = Y earns full points |
+| Funding | 3 | Months since the latest round in Apollo: full within 6 months, fading to 0 at 18. `recent_funding` = Y earns full points |
+| Headcount growth | 2 | Apollo 12-month headcount growth, full at 30% (6-month growth × 2 if that's all Apollo has). Shrinking scores 0 |
+| Recent activity | 2 | Repos pushed in the last 90 days (full at 100) and the share of repos active (full at 50%) |
 
 **Tier:** Tier 1 = Fit ≥ 7 and Timing ≥ 6. Tier 2 = Fit ≥ 7 or Timing ≥ 6. Tier 3 = everything else.
 
@@ -116,6 +155,7 @@ End-of-life thresholds live in `SCORING_CONFIG.endOfLife`; edit `below` to chang
 
 | Play | Driven by | Pitch angle |
 |---|---|---|
+| Leverage play | Headcount growth + hiring + AI adoption | "headcount up 48% in 12 months, 9 open engineering roles, already using Claude Code and Cursor → lead with Devin as capacity for the team they have." |
 | Migration play | Legacy and migration | e.g. "Java-heavy, high issue backlog → lead with Devin for version upgrades and migrations." |
 | Capacity play | Hiring + funding | "hiring engineers + recent funding → lead with Devin as added engineering capacity." |
 | Tech debt play | Tech debt | "high open issues (12 per repo) → lead with Devin for backlog burn-down." or "4 active repos still on Node 14 → lead with Devin for version upgrades." |
@@ -128,7 +168,7 @@ End-of-life thresholds live in `SCORING_CONFIG.endOfLife`; edit `below` to chang
 
 The draft is shown in the Outreach draft column and exported as `tech_debt_score` and `outreach_draft`. The templates are in `outreachDraft` in `scoring.js`.
 
-Without a token, the legacy language share uses estimated languages. Add a token to score on exact bytes. Hiring and funding come only from your CSV, so leaving them blank caps Timing at 3, and no account can reach Tier 1.
+Without a token, the legacy language share uses estimated languages. Add a token to score on exact bytes. For CSV rows, hiring and funding come only from the CSV, so leaving them blank caps Timing at 2 (activity), and no CSV account can reach Tier 1. Missing Apollo, job-board or AI-tool data scores 0 with the reason shown; it never subtracts.
 
 ## Input
 
@@ -149,7 +189,7 @@ Rows without a `github_org` are skipped, and invalid values are blanked; each on
 
 ## Usage
 
-1. Click **Load sample**, upload a `.csv`, or paste CSV into the text box.
+1. Click **Scan** (see above), or open **Use a CSV instead** and click **Load sample**, upload a `.csv`, or paste CSV into the text box.
 2. Optionally paste a GitHub personal access token (see below).
 3. Click **Fetch GitHub signals**. Rows fill in as each org finishes.
 4. Click any column header to sort; click again to reverse. Empty values always sort last.
@@ -205,5 +245,7 @@ node --test
 | `sample-companies.csv` | Sample input |
 | `demo.sh` | Serves the folder and opens it scanning one account |
 | `scoring.js` | `SCORING_CONFIG` weights plus Fit, Timing, tier and play rules |
+| `worker/worker.js`, `worker/wrangler.toml` | Cloudflare Worker that holds the Apollo key and runs Company Search + Bulk Enrichment for Scan |
 | `tests/lib.test.js` | Unit tests for `lib.js` |
 | `tests/scoring.test.js` | Unit tests for `scoring.js` |
+| `tests/worker.test.mjs` | Unit tests for the Worker (origins, access code, Apollo filters, field trimming) |

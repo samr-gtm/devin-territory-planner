@@ -9,17 +9,17 @@ const SCORING_CONFIG = {
   // Fit (0-10): do they look like a Devin buyer?
   fit: {
     scale: {
-      maxPoints: 4,
+      maxPoints: 3,
       // Log-scaled so 50 repos already counts for something and 5,000 doesn't dwarf 500.
-      repos: { points: 2, fullAt: 500 },
+      repos: { points: 1.5, fullAt: 500 },
       // If eng_headcount is blank, repos get these points too, so a missing value isn't a penalty.
-      engHeadcount: { points: 2, fullAt: 2000 },
+      engHeadcount: { points: 1.5, fullAt: 2000 },
     },
     legacy: {
-      maxPoints: 4,
+      maxPoints: 3,
       // Share of code bytes in these languages, each multiplied by its weight.
       languages: {
-        points: 2.5,
+        points: 2,
         fullAtWeightedShare: 0.4,
         weights: {
           COBOL: 1, Java: 1, PHP: 1, Perl: 1, 'Visual Basic 6.0': 1, 'Visual Basic .NET': 0.8, Fortran: 1,
@@ -44,6 +44,17 @@ const SCORING_CONFIG = {
       // Below minRepos scanned repos (e.g. no public repos), no points.
       eolVersions: { points: 1, fullAtShare: 0.3, inactiveWeight: 0.25, minRepos: 3 },
     },
+    // AI coding tool adoption: the team already ships with AI help, so an autonomous agent is the next step.
+    // Missing data scores 0, never a penalty.
+    aiAdoption: {
+      maxPoints: 2,
+      // Share of recently pushed repos with a tool config file (CLAUDE.md, .cursorrules, ...). Needs this many repos scanned.
+      configFiles: { points: 1, fullAtShare: 0.3, minRepos: 2, maxRepos: 10 },
+      // PRs opened by AI coding agents (Copilot agent, Devin, Claude, Cursor, Jules) in the last 12 months.
+      botPrs: { points: 0.5, fullAt: 10 },
+      // Public job posts that name an AI coding tool.
+      jobMentions: { points: 0.5, fullAtPosts: 2 },
+    },
   },
 
   // End-of-life or long-outdated runtimes and frameworks. A scanned repo is flagged when the lowest version it
@@ -60,15 +71,34 @@ const SCORING_CONFIG = {
     { tech: 'spring-boot', label: 'Spring Boot', below: '3', precision: 1 },
   ],
 
+  // AI coding tools detected by their repo files, bot accounts and names in job posts. Edit to add tools.
+  // files: repo-root paths; bots: GitHub App slugs (PR authors are "<slug>[bot]"); pattern: case-sensitive regex for job text.
+  aiCodingTools: [
+    { tool: 'Claude Code', files: ['CLAUDE.md', '.claude/settings.json'], bots: ['claude'], pattern: '\\bClaude Code\\b' },
+    { tool: 'Cursor', files: ['.cursorrules', '.cursor/mcp.json'], bots: ['cursor'], pattern: '\\bCursor\\b' },
+    { tool: 'GitHub Copilot', files: ['.github/copilot-instructions.md'], bots: ['copilot-swe-agent'], pattern: '\\bCopilot\\b' },
+    { tool: 'Codex', files: ['AGENTS.md'], bots: ['chatgpt-codex-connector'], pattern: '\\bCodex\\b' },
+    { tool: 'Windsurf', files: ['.windsurfrules'], bots: [], pattern: '\\bWindsurf\\b' },
+    { tool: 'Gemini', files: ['GEMINI.md'], bots: ['google-labs-jules'], pattern: '\\bGemini CLI\\b|\\bJules\\b' },
+    { tool: 'Aider', files: ['.aider.conf.yml'], bots: [], pattern: '\\bAider\\b' },
+    // Accounts with Devin PRs are flagged as existing Devin users (expansion, not net-new).
+    { tool: 'Devin', files: [], bots: ['devin-ai-integration'], pattern: '\\bDevin (?:AI|by Cognition)\\b' },
+  ],
+
   // Timing (0-10): is there a reason to reach out now?
   timing: {
-    hiringEngineers: 4,
-    recentFunding: 3,
+    // Open engineering roles on the company's public job board (Greenhouse, Lever, Ashby) relative to engineering headcount,
+    // or as a count when headcount is unknown. hiring_engineers = Y in the CSV earns full points.
+    hiring: { points: 3, fullAtRolesPerEngineer: 0.15, fullAtRoles: 10 },
+    // Months since the latest round (Apollo): full points within fullWithinMonths, fading to 0 at zeroAfterMonths. recent_funding = Y earns full points.
+    funding: { points: 3, fullWithinMonths: 6, zeroAfterMonths: 18 },
+    // 12-month total headcount growth from Apollo, in percent (6-month growth × 2 if that's all there is). Shrinking scores 0.
+    headcountGrowth: { points: 2, fullAtPct: 30 },
     activity: {
-      maxPoints: 3,
-      activeRepos: { points: 1.5, fullAt: 100 },
+      maxPoints: 2,
+      activeRepos: { points: 1, fullAt: 100 },
       // Share of public repos pushed in the last 90 days.
-      activeShare: { points: 1.5, fullAt: 0.5 },
+      activeShare: { points: 1, fullAt: 0.5 },
     },
   },
 
@@ -158,6 +188,8 @@ const SCORING_CONFIG = {
     const fit = cfg.fit;
     const add = (group, points, max, detail) => { reasons.push({ score: 'Fit', group, points: round1(points), max, detail }); return points; };
 
+    if (result.noGithub) reasons.push({ score: 'Fit', group: 'Scale', points: null, max: null, detail: `${result.noGithub}, so GitHub signals score 0` });
+
     // Scale
     const headcount = input.eng_headcount;
     const hasHeadcount = headcount !== null && headcount !== undefined;
@@ -241,9 +273,11 @@ const SCORING_CONFIG = {
     }
     const debt = Math.min(issuesDebt + depsDebt + eolDebt, T.maxPoints);
 
+    const ai = aiAdoption(result, cfg, add, reasons);
+
     return {
-      total: Math.min(10, scale + legacy + debt),
-      parts: { scale, legacy, debt, issuesDebt, depsDebt, eolDebt },
+      total: Math.min(10, scale + legacy + debt + ai.points),
+      parts: { scale, legacy, debt, issuesDebt, depsDebt, eolDebt, ai: ai.points },
       facts: {
         perRepo,
         outdatedShare: depsDebt ? deps.share : null,
@@ -258,19 +292,109 @@ const SCORING_CONFIG = {
         py2,
         ng,
         large: large.length,
+        aiTools: ai.tools,
+        existingDevin: ai.existingDevin,
       },
     };
   }
 
-  function scoreTiming(input, result, cfg, reasons) {
+  const toolList = (names) => (names.length > 2 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names.join(' and '));
+
+  function aiAdoption(result, cfg, add, reasons) {
+    const A = cfg.fit.aiAdoption;
+    const note = (detail) => reasons.push({ score: 'Fit', group: 'AI adoption', points: null, max: null, detail });
+    const tools = new Set();
+    const s = result.aiTools;
+    let files = 0;
+    if (s && !s.error && s.reposScanned >= A.configFiles.minRepos) {
+      const names = Object.keys(s.byTool).sort((a, b) => s.byTool[b] - s.byTool[a]);
+      names.forEach((t) => tools.add(t));
+      files = add('AI adoption', A.configFiles.points * linear(s.share, A.configFiles.fullAtShare), A.configFiles.points,
+        names.length ? `${s.reposWithTools} of ${plural(s.reposScanned, 'active repo')} have AI coding tool files (${names.map((t) => `${t} ${s.byTool[t]}`).join(', ')}; full at ${pct(A.configFiles.fullAtShare)})${s.examples.length ? `, e.g. ${s.examples[0]}` : ''}`
+          : `no AI coding tool files in ${plural(s.reposScanned, 'active repo')}`);
+    } else {
+      note(`AI coding tool files ${!s ? 'not checked' : s.error ? `could not be checked (${s.error})` : `not checked: ${plural(s.reposScanned, 'active repo')}, below ${A.configFiles.minRepos}`}`);
+    }
+    const b = result.botPrs;
+    let bots = 0;
+    if (b && !b.error) {
+      const names = Object.keys(b.byTool).sort((x, y) => b.byTool[y] - b.byTool[x]);
+      names.forEach((t) => tools.add(t));
+      bots = add('AI adoption', A.botPrs.points * linear(b.total, A.botPrs.fullAt), A.botPrs.points,
+        b.total ? `${fmt(b.total)} PRs by AI coding agents in the last 12 months (${names.map((t) => `${t} ${b.byTool[t]}`).join(', ') || 'agent bots'}; full at ${fmt(A.botPrs.fullAt)})`
+          : 'no PRs by AI coding agents in the last 12 months');
+    } else if (b && b.error) note(`AI agent PRs could not be checked (${b.error})`);
+    const j = result.jobs;
+    let jobs = 0;
+    if (j && !j.error) {
+      const posts = j.aiMentions.reduce((n, m) => n + m.posts, 0);
+      j.aiMentions.forEach((m) => tools.add(m.tool));
+      jobs = add('AI adoption', A.jobMentions.points * linear(posts, A.jobMentions.fullAtPosts), A.jobMentions.points,
+        posts ? `${plural(posts, 'job post')} on ${j.source} name ${toolList(j.aiMentions.map((m) => m.tool))}` : `no AI coding tools named in ${plural(j.total, 'job post')} on ${j.source}`);
+    }
+    const existingDevin = !!((b && b.byTool && b.byTool.Devin) || (s && s.byTool && s.byTool.Devin));
+    return { points: Math.min(files + bots + jobs, A.maxPoints), tools: [...tools], existingDevin };
+  }
+
+  const MONTH_MS = 30.44 * 86400000;
+
+  function scoreTiming(input, result, cfg, reasons, now) {
     const t = cfg.timing;
+    const apollo = input.apollo || {};
     const add = (group, points, max, detail) => { reasons.push({ score: 'Timing', group, points: round1(points), max, detail }); return points; };
+    const note = (group, detail) => reasons.push({ score: 'Timing', group, points: null, max: null, detail });
+    const facts = {};
 
-    const hiring = add('Hiring', input.hiring_engineers === 'Y' ? t.hiringEngineers : 0, t.hiringEngineers,
-      input.hiring_engineers === 'Y' ? 'hiring_engineers = Y' : `hiring_engineers ${input.hiring_engineers ? '= N' : 'blank'}`);
-    const funding = add('Funding', input.recent_funding === 'Y' ? t.recentFunding : 0, t.recentFunding,
-      input.recent_funding === 'Y' ? 'recent_funding = Y' : `recent_funding ${input.recent_funding ? '= N' : 'blank'}`);
+    // Hiring
+    const H = t.hiring;
+    const jobs = result.jobs;
+    let hiring = 0;
+    if (input.hiring_engineers === 'Y') {
+      hiring = add('Hiring', H.points, H.points, 'hiring_engineers = Y');
+    } else if (jobs && !jobs.error) {
+      const hc = input.eng_headcount;
+      const value = hc ? linear(jobs.engineering / hc, H.fullAtRolesPerEngineer) : linear(jobs.engineering, H.fullAtRoles);
+      facts.engRoles = jobs.engineering;
+      const eg = jobs.examples.length ? `, e.g. ${jobs.examples.slice(0, 2).join('; ')}` : '';
+      hiring = add('Hiring', H.points * value, H.points, hc
+        ? `${plural(jobs.engineering, 'open engineering role')} on ${jobs.source} for ${fmt(hc)} engineers, ${fmt((jobs.engineering / hc) * 100)} per 100 (full at ${fmt(H.fullAtRolesPerEngineer * 100)})${eg}`
+        : `${plural(jobs.engineering, 'open engineering role')} on ${jobs.source} (full at ${H.fullAtRoles}; engineering headcount unknown)${eg}`);
+    } else {
+      add('Hiring', 0, H.points, `hiring_engineers ${input.hiring_engineers ? '= N' : 'blank'}`);
+      if (input.domain) note('Hiring', jobs && jobs.error ? `job board could not be checked (${jobs.error})` : 'no public Greenhouse, Lever or Ashby job board found');
+    }
 
+    // Funding
+    const F = t.funding;
+    let funding = 0;
+    const roundAt = Date.parse(apollo.latestFundingDate || '');
+    if (input.recent_funding === 'Y') {
+      funding = add('Funding', F.points, F.points, 'recent_funding = Y');
+    } else if (Number.isFinite(roundAt)) {
+      const months = Math.max(0, (now - roundAt) / MONTH_MS);
+      const value = months <= F.fullWithinMonths ? 1 : clamp01((F.zeroAfterMonths - months) / (F.zeroAfterMonths - F.fullWithinMonths));
+      facts.fundingMonths = months;
+      facts.fundingStage = apollo.latestFundingStage || 'funding round';
+      funding = add('Funding', F.points * value, F.points,
+        `${facts.fundingStage} ${Math.round(months)} months ago (full within ${F.fullWithinMonths}, 0 after ${F.zeroAfterMonths})`);
+    } else {
+      add('Funding', 0, F.points, `recent_funding ${input.recent_funding ? '= N' : 'blank'}${input.apollo ? '; no funding round in Apollo' : ''}`);
+    }
+
+    // Headcount growth
+    const G = t.headcountGrowth;
+    let growth = 0;
+    const g12 = typeof apollo.growth12 === 'number' ? apollo.growth12 : typeof apollo.growth6 === 'number' ? apollo.growth6 * 2 : null;
+    if (g12 !== null) {
+      facts.growthPct = g12;
+      const est = typeof apollo.growth12 !== 'number' ? ' (6-month growth × 2)' : '';
+      growth = add('Headcount growth', G.points * linear(g12, G.fullAtPct), G.points,
+        `headcount ${g12 >= 0 ? 'up' : 'down'} ${fmt(Math.abs(g12))}% in 12 months${est}${apollo.employees ? `, now about ${fmt(apollo.employees)} employees` : ''} (full at ${G.fullAtPct}%)`);
+    } else {
+      note('Headcount growth', input.apollo ? 'no headcount growth in Apollo' : 'only available for accounts found by Scan (Apollo)');
+    }
+
+    // Activity
     const share = result.publicRepos ? result.activeRepos / result.publicRepos : 0;
     let activity = add('Activity', t.activity.activeRepos.points * linear(result.activeRepos, t.activity.activeRepos.fullAt), t.activity.activeRepos.points,
       `${fmt(result.activeRepos)} repos pushed in the last 90 days (full at ${fmt(t.activity.activeRepos.fullAt)})`);
@@ -278,7 +402,7 @@ const SCORING_CONFIG = {
       `${pct(share)} of public repos active (full at ${pct(t.activity.activeShare.fullAt)})`);
     activity = Math.min(activity, t.activity.maxPoints);
 
-    return { total: Math.min(10, hiring + funding + activity), parts: { hiring, funding, activity }, facts: { share } };
+    return { total: Math.min(10, hiring + funding + growth + activity), parts: { hiring, funding, growth, activity }, facts: { share, ...facts } };
   }
 
   function choosePlay(input, result, fit, timing, cfg) {
@@ -286,7 +410,21 @@ const SCORING_CONFIG = {
     const t = cfg.timing;
     const second = cfg.plays.secondaryStrength;
     const debtStrength = fit.parts.debt / f.techDebt.maxPoints;
+    const A = f.aiAdoption;
     const candidates = [
+      {
+        name: 'Leverage play',
+        strength: (timing.parts.growth + timing.parts.hiring + fit.parts.ai) / (t.headcountGrowth.points + t.hiring.points + A.maxPoints),
+        pitch: () => {
+          const d = [];
+          if (timing.facts.growthPct > 0) d.push(`headcount up ${fmt(timing.facts.growthPct)}% in 12 months`);
+          if (input.hiring_engineers === 'Y') d.push('hiring engineers');
+          else if (timing.facts.engRoles) d.push(plural(timing.facts.engRoles, 'open engineering role'));
+          const tools = fit.facts.aiTools.filter((x) => x !== 'Devin');
+          if (tools.length) d.push(`already using ${toolList(tools.slice(0, 2))}`);
+          return `${d.join(', ') || 'growing team'} → lead with Devin as capacity for the team they have.`;
+        },
+      },
       {
         name: 'Migration play',
         strength: fit.parts.legacy / f.legacy.maxPoints,
@@ -303,11 +441,13 @@ const SCORING_CONFIG = {
       },
       {
         name: 'Capacity play',
-        strength: (timing.parts.hiring + timing.parts.funding) / (t.hiringEngineers + t.recentFunding),
+        strength: (timing.parts.hiring + timing.parts.funding) / (t.hiring.points + t.funding.points),
         pitch: () => {
           const d = [];
           if (input.hiring_engineers === 'Y') d.push('hiring engineers');
+          else if (timing.facts.engRoles) d.push(plural(timing.facts.engRoles, 'open engineering role'));
           if (input.recent_funding === 'Y') d.push('recent funding');
+          else if (timing.parts.funding > 0) d.push(`${timing.facts.fundingStage} ${Math.round(timing.facts.fundingMonths)} months ago`);
           return `${d.join(' + ')} → lead with Devin as added engineering capacity.`;
         },
       },
@@ -339,12 +479,13 @@ const SCORING_CONFIG = {
         pitch: () => `${fmt(result.activeRepos)} repos pushed in 90 days → lead with Devin to keep many active codebases moving.`,
       },
     ];
+    const devin = fit.facts.existingDevin ? 'Existing Devin user (Devin PRs in public repos): expansion, not net-new. ' : '';
     // Highest strength wins; ties keep the order above.
     const best = candidates.reduce((a, c) => (c.strength > a.strength ? c : a));
     if (best.strength < cfg.plays.minStrength) {
-      return { name: 'Nurture', pitch: 'no strong signal yet → monitor; revisit when hiring or funding changes.', strength: best.strength };
+      return { name: 'Nurture', pitch: `${devin}no strong signal yet → monitor; revisit when hiring or funding changes.`, strength: best.strength };
     }
-    return { name: best.name, pitch: best.pitch(), strength: best.strength };
+    return { name: best.name, pitch: `${devin}${best.pitch()}`, strength: best.strength };
   }
 
   function tierFor(fit, timing, cfg) {
@@ -390,13 +531,14 @@ const SCORING_CONFIG = {
     return drivers.reduce((a, b) => (b.share > a.share ? b : a)).text.join(' ');
   }
 
-  // input: a parsed CSV row; result: the GitHub signals for its org. Returns null until signals exist.
-  function scoreAccount(input, result, config) {
+  // input: a CSV row or a company found by Scan (with input.apollo); result: its GitHub, job-board and AI-tool signals.
+  // Returns null until signals exist. now: ms timestamp for funding recency (defaults to the current time).
+  function scoreAccount(input, result, config, now) {
     if (!result) return null;
     const cfg = config || DEFAULT_CONFIG;
     const reasons = [];
     const fit = scoreFit(input, result, cfg, reasons);
-    const timing = scoreTiming(input, result, cfg, reasons);
+    const timing = scoreTiming(input, result, cfg, reasons, now || Date.now());
     const fitScore = round1(fit.total);
     const timingScore = round1(timing.total);
     const tier = tierFor(fitScore, timingScore, cfg);
@@ -413,6 +555,8 @@ const SCORING_CONFIG = {
       pitch: play.pitch,
       // Top end-of-life findings (plain English) when that signal scored.
       eolFindings: fit.facts.eolFindings,
+      aiTools: fit.facts.aiTools,
+      existingDevinUser: fit.facts.existingDevin,
       // 0-100; above cfg.outreach.minTechDebtScore the account gets an outreach draft.
       techDebtScore,
       outreachDraft: techDebtScore > cfg.outreach.minTechDebtScore ? outreachDraft(input.company, fit, cfg) : '',

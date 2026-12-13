@@ -583,6 +583,171 @@ function detectVersions(filename, text) {
     return out;
   }
 
+  // ---------- Discovery (Apollo via the Worker) and enrichment ----------
+
+  function hostOf(url) {
+    const s = String(url || '').trim();
+    if (!s) return '';
+    try { return new URL(/^https?:\/\//i.test(s) ? s : `https://${s}`).hostname.replace(/^www\./, '').toLowerCase(); } catch (e) { return ''; }
+  }
+
+  const finite = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+
+  // One company from the Worker's /discover (Apollo search + enrichment) -> a planner input row.
+  // github_org is filled in later by matchGithubOrg; until then the row has no GitHub signals.
+  function companyFromApollo(o) {
+    const events = (o.funding_events || []).filter((f) => f && f.date).sort((a, b) => Date.parse(b.date) - Date.parse(a.date));
+    const eng = o.departmental_head_count ? finite(o.departmental_head_count.engineering) : null;
+    const domain = o.primary_domain || hostOf(o.website_url);
+    return {
+      company: o.name || domain,
+      github_org: '',
+      // Apollo reports 0 when it has no department breakdown, so treat 0 as unknown.
+      eng_headcount: eng ? eng : null,
+      hiring_engineers: '',
+      recent_funding: '',
+      notes: [o.city, o.state].filter(Boolean).join(', '),
+      domain,
+      apollo: {
+        id: o.id || null,
+        employees: finite(o.estimated_num_employees),
+        // Percent change in total headcount over the window, e.g. 24.6 = +24.6%.
+        growth6: finite(o.organization_headcount_six_month_growth),
+        growth12: finite(o.organization_headcount_twelve_month_growth),
+        latestFundingDate: o.latest_funding_round_date || (events[0] && events[0].date) || null,
+        latestFundingStage: o.latest_funding_stage || (events[0] && events[0].type) || null,
+        totalFunding: finite(o.total_funding),
+        websiteUrl: o.website_url || (domain ? `https://${domain}` : ''),
+        linkedinUrl: o.linkedin_url || '',
+        keywords: (o.keywords || []).slice(0, 8),
+        enriched: o.enriched !== false,
+      },
+    };
+  }
+
+  // Login guesses for a company's GitHub org: domain label, then the name squashed and hyphenated.
+  function orgCandidates(company, domain) {
+    const label = hostOf(domain).split('.')[0] || '';
+    const words = String(company || '').toLowerCase().replace(/\b(inc|llc|ltd|corp|co|corporation|technologies|labs?|ai)\b\.?/g, ' ').match(/[a-z0-9]+/g) || [];
+    const out = [label, words.join(''), words.join('-'), `${label}ai`, `${label}-ai`, `${label}hq`];
+    return [...new Set(out.filter((x) => /^[a-z0-9](?:[a-z0-9-]{0,38})$/.test(x)))];
+  }
+
+  // The GitHub org whose profile website is on the company's domain (GitHub /users/{login} responses). Name matches alone don't count.
+  function matchGithubOrg(domain, profiles) {
+    const d = hostOf(domain);
+    if (!d) return null;
+    const hit = (profiles || []).find((p) => {
+      if (!p || p.type !== 'Organization') return false;
+      const h = hostOf(p.blog);
+      return h === d || h.endsWith(`.${d}`) || d.endsWith(`.${h}`) && h.includes('.');
+    });
+    return hit ? hit.login : null;
+  }
+
+  // Public job-board APIs that allow browser calls. Each maps its response to { title, department, text }.
+  const JOB_BOARDS = [
+    {
+      name: 'Greenhouse',
+      url: (slug) => `https://boards-api.greenhouse.io/v1/boards/${slug}/jobs?content=true`,
+      jobs: (d) => (d && Array.isArray(d.jobs) ? d.jobs.map((j) => ({ title: j.title || '', department: (j.departments || []).map((x) => x.name).join(' '), text: j.content || '' })) : null),
+    },
+    {
+      name: 'Lever',
+      url: (slug) => `https://api.lever.co/v0/postings/${slug}?mode=json`,
+      jobs: (d) => (Array.isArray(d) ? d.map((j) => ({
+        title: j.text || '',
+        department: [j.categories && j.categories.department, j.categories && j.categories.team].filter(Boolean).join(' '),
+        text: [j.descriptionPlain, j.additionalPlain, (j.lists || []).map((l) => l.content).join(' ')].filter(Boolean).join(' '),
+      })) : null),
+    },
+    {
+      name: 'Ashby',
+      url: (slug) => `https://api.ashbyhq.com/posting-api/job-board/${slug}`,
+      jobs: (d) => (d && Array.isArray(d.jobs) ? d.jobs.filter((j) => j.isListed !== false).map((j) => ({ title: j.title || '', department: [j.department, j.team].filter(Boolean).join(' '), text: j.descriptionPlain || '' })) : null),
+    },
+  ];
+
+  const ENG_TITLE = /\b(engineer(ing)?|developer|software|swe|sre|devops|programmer|technical staff|architect)\b/i;
+  const NON_ENG_TITLE = /\b(sales|solutions?|customer|support|success|recruit(er|ing)?|account|partner(ships)?|marketing|legal|finance)\b/i;
+  function isEngineeringJob(job) {
+    const title = job.title || '';
+    if (NON_ENG_TITLE.test(title)) return false;
+    return ENG_TITLE.test(title) || /\bengineering\b/i.test(job.department || '');
+  }
+
+  // Names of tools (from SCORING_CONFIG.aiCodingTools) whose `pattern` appears in the text.
+  function aiToolMentions(text, tools) {
+    const s = String(text || '');
+    return (tools || []).filter((t) => t.pattern && new RegExp(t.pattern).test(s)).map((t) => t.tool);
+  }
+
+  function summarizeJobs(source, slug, jobs, tools) {
+    const eng = jobs.filter(isEngineeringJob);
+    const mentions = new Map();
+    for (const j of jobs) for (const t of aiToolMentions(`${j.title} ${j.text}`, tools)) mentions.set(t, (mentions.get(t) || 0) + 1);
+    return {
+      source, slug, total: jobs.length, engineering: eng.length,
+      examples: eng.slice(0, 3).map((j) => j.title),
+      aiMentions: [...mentions.entries()].sort((a, b) => b[1] - a[1]).map(([tool, posts]) => ({ tool, posts })),
+    };
+  }
+
+  // First public job board found for the company. io.fetchJson(url) -> json | null on 404. Returns null if none.
+  async function findJobBoard(company, domain, io, tools) {
+    const label = hostOf(domain).split('.')[0] || '';
+    const words = String(company || '').toLowerCase().match(/[a-z0-9]+/g) || [];
+    const slugs = [...new Set([label, words.join(''), words.join('-')].filter(Boolean))];
+    for (const slug of slugs) {
+      for (const board of JOB_BOARDS) {
+        let data;
+        try { data = await io.fetchJson(board.url(slug)); } catch (e) { if (e.name === 'AbortError') throw e; continue; }
+        const jobs = data && board.jobs(data);
+        if (jobs && jobs.length) return summarizeJobs(board.name, slug, jobs, tools);
+      }
+    }
+    return null;
+  }
+
+  // AI coding tool config files (CLAUDE.md, .cursorrules, ...) in the most recently pushed repos.
+  // io: { fetchText(url) -> text | null on 404, now }.
+  async function scanAiTools(repos, io, tools, maxRepos) {
+    const cutoff = (io.now || Date.now()) - ACTIVE_WINDOW_DAYS * 86400000;
+    const sample = repos
+      .filter((r) => !r.fork && !r.archived && r.size > 0 && r.pushed_at && Date.parse(r.pushed_at) >= cutoff)
+      .sort((a, b) => Date.parse(b.pushed_at) - Date.parse(a.pushed_at))
+      .slice(0, maxRepos || 10);
+    const files = [];
+    (tools || []).forEach((t) => (t.files || []).forEach((f) => files.push({ file: f, tool: t.tool })));
+    const byTool = {};
+    const examples = [];
+    let withTools = 0;
+    await pool(sample, 4, async (repo) => {
+      const found = new Set();
+      await pool(files, 4, async ({ file, tool }) => {
+        try {
+          const text = await io.fetchText(`https://raw.githubusercontent.com/${repo.full_name}/${encodeURI(repo.default_branch || 'HEAD')}/${file}`);
+          if (text !== null) { found.add(tool); if (examples.length < 3) examples.push(`${repo.name}/${file}`); }
+        } catch (e) { if (e.name === 'AbortError') throw e; }
+      });
+      if (found.size) withTools++;
+      found.forEach((t) => { byTool[t] = (byTool[t] || 0) + 1; });
+    });
+    return { reposScanned: sample.length, reposWithTools: withTools, share: sample.length ? withTools / sample.length : 0, byTool, examples };
+  }
+
+  // PRs opened by AI coding agents, from one GitHub search: { total, byTool: { Devin: 3 } }. items: search result items.
+  function countBotPrs(items, total, tools) {
+    const byLogin = new Map();
+    (tools || []).forEach((t) => (t.bots || []).forEach((b) => byLogin.set(`${b}[bot]`, t.tool)));
+    const byTool = {};
+    for (const it of items || []) {
+      const tool = byLogin.get(it.user && it.user.login);
+      if (tool) byTool[tool] = (byTool[tool] || 0) + 1;
+    }
+    return { total: total || 0, byTool, sampled: (items || []).length };
+  }
+
   function nextPageUrl(linkHeader) {
     const m = /<([^>]+)>;\s*rel="next"/.exec(linkHeader || '');
     return m ? m[1] : null;
@@ -617,5 +782,16 @@ function detectVersions(filename, text) {
     parseManifest,
     latestFromDepsDev,
     summarizeDependencies,
+    hostOf,
+    companyFromApollo,
+    orgCandidates,
+    matchGithubOrg,
+    JOB_BOARDS,
+    isEngineeringJob,
+    aiToolMentions,
+    summarizeJobs,
+    findJobBoard,
+    scanAiTools,
+    countBotPrs,
   };
 });
