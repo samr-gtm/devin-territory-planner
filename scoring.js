@@ -406,6 +406,7 @@ const SCORING_CONFIG = {
       const value = months <= F.fullWithinMonths ? 1 : clamp01((F.zeroAfterMonths - months) / (F.zeroAfterMonths - F.fullWithinMonths));
       facts.fundingMonths = months;
       facts.fundingStage = `YC ${yc.batch}`;
+      facts.fundingUpcoming = roundAt > now;
       funding = add('Funding', F.points * value, F.points, roundAt > now
         ? `YC ${yc.batch}, the current batch: seed round expected at Demo Day`
         : `YC ${yc.batch} Demo Day ${Math.round(months)} months ago, treated as the seed round (full within ${F.fullWithinMonths}, 0 after ${F.zeroAfterMonths})`);
@@ -417,11 +418,14 @@ const SCORING_CONFIG = {
     const G = t.headcountGrowth;
     let growth = 0;
     if (yc.teamSize && Number.isFinite(roundAt)) {
-      const years = Math.max(G.minYears, (now - roundAt) / (12 * MONTH_MS));
+      const elapsed = (now - roundAt) / (12 * MONTH_MS);
+      const years = Math.max(G.minYears, elapsed);
       const rate = yc.teamSize / years;
       facts.growthPerYear = rate;
+      const when = elapsed < 0 ? `before YC ${yc.batch} Demo Day` : `${fmt(elapsed)} years after YC ${yc.batch}`;
+      const floor = elapsed < G.minYears ? `, counted over at least ${fmt(G.minYears)} years` : '';
       growth = add('Headcount growth', G.points * linear(rate, G.fullAtPeoplePerYear), G.points,
-        `about ${fmt(rate)} people a year: ${fmt(yc.teamSize)} people ${fmt(years)} years after YC ${yc.batch} (estimate; full at ${fmt(G.fullAtPeoplePerYear)})`);
+        `about ${fmt(rate)} people a year: ${fmt(yc.teamSize)} people ${when}${floor} (estimate; full at ${fmt(G.fullAtPeoplePerYear)})`);
     } else {
       note('Headcount growth', input.yc ? 'no team size or batch on YC' : 'only available for accounts found by Scan (YC)');
     }
@@ -481,7 +485,7 @@ const SCORING_CONFIG = {
           else if (timing.facts.engRoles) d.push(plural(timing.facts.engRoles, 'open engineering role'));
           else if (input.yc && input.yc.isHiring) d.push('hiring on YC');
           if (input.recent_funding === 'Y') d.push('recent funding');
-          else if (timing.parts.funding > 0) d.push(`${timing.facts.fundingStage} (${Math.round(timing.facts.fundingMonths)} months ago)`);
+          else if (timing.parts.funding > 0) d.push(`${timing.facts.fundingStage} (${timing.facts.fundingUpcoming ? 'current batch' : `${Math.round(timing.facts.fundingMonths)} months ago`})`);
           return `${d.join(' + ')} → lead with Devin as added engineering capacity.`;
         },
       },

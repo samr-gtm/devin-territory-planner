@@ -256,6 +256,7 @@ test('YC batch scores Funding and team size per year scores Headcount growth', (
   const g = s.reasons.find((r) => r.group === 'Headcount growth');
   assert.strictEqual(g.points, 2);
   assert.match(g.detail, /^about 26\.6 people a year: 20 people 0\.8 years after YC Winter 2026 \(estimate/);
+  assert.match(S.scoreAccount(ycInput({ batch: 'Fall 2026', batchDate: '2026-10-01T00:00:00.000Z' }), result({}), undefined, NOW).reasons.find((r) => r.group === 'Headcount growth').detail, /40 people 0\.2 years after YC Fall 2026, counted over at least 0\.5 years/);
   // 24 months after Demo Day, funding has faded halfway to 0 at 36 months; 40 people in 2.2 years is 18/year.
   const older = S.scoreAccount(ycInput({ batch: 'Fall 2024', batchDate: '2024-12-01T00:00:00.000Z' }), result({}), undefined, NOW);
   assert.strictEqual(older.reasons.find((r) => r.group === 'Funding').points, 1.5);
@@ -263,6 +264,7 @@ test('YC batch scores Funding and team size per year scores Headcount growth', (
   // The current batch hasn't had Demo Day yet: full funding points, growth over the 0.5-year floor.
   const current = S.scoreAccount(ycInput({ batch: 'Winter 2027', batchDate: '2027-03-01T00:00:00.000Z', teamSize: 5 }), result({}), undefined, NOW);
   assert.match(current.reasons.find((r) => r.group === 'Funding').detail, /current batch/);
+  assert.match(current.reasons.find((r) => r.group === 'Headcount growth').detail, /5 people before YC Winter 2027 Demo Day, counted over at least 0\.5 years/);
   assert.strictEqual(current.reasons.find((r) => r.group === 'Headcount growth').points, 0.8);
 });
 
