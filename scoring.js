@@ -35,9 +35,30 @@ const SCORING_CONFIG = {
     },
     techDebt: {
       maxPoints: 2,
-      fullAtIssuesPerRepo: 15,
+      openIssues: { points: 1, fullAtIssuesPerRepo: 15 },
+      // Share of declared dependencies at least one major version behind the latest release
+      // (sampled from the most recently pushed repos). Below minChecked dependencies, no points.
+      outdatedDeps: { points: 1, fullAtShare: 0.5, minChecked: 10 },
+      // Scanned repos on a version listed in endOfLife below. Each flagged active repo counts 1 and each flagged
+      // inactive repo (no push in 90 days) counts inactiveWeight; the sum is divided by repos scanned.
+      // Below minRepos scanned repos (e.g. no public repos), no points.
+      eolVersions: { points: 1, fullAtShare: 0.3, inactiveWeight: 0.25, minRepos: 3 },
     },
   },
+
+  // End-of-life or long-outdated runtimes and frameworks. A scanned repo is flagged when the lowest version it
+  // declares is below `below`. `precision` is how many version parts findings show (Node 14, Python 3.7).
+  // `tech` must match a key the scanner detects: node, python, java, angularjs, react, django, rails, spring-boot.
+  endOfLife: [
+    { tech: 'node', label: 'Node', below: '18', precision: 1 },
+    { tech: 'python', label: 'Python', below: '3.9', precision: 2 },
+    { tech: 'java', label: 'Java', below: '11', precision: 1 },
+    { tech: 'angularjs', label: 'AngularJS', below: '2', precision: 2 },
+    { tech: 'react', label: 'React', below: '16', precision: 1 },
+    { tech: 'django', label: 'Django', below: '3.2', precision: 2 },
+    { tech: 'rails', label: 'Rails', below: '6', precision: 2 },
+    { tech: 'spring-boot', label: 'Spring Boot', below: '3', precision: 1 },
+  ],
 
   // Timing (0-10): is there a reason to reach out now?
   timing: {
@@ -58,6 +79,11 @@ const SCORING_CONFIG = {
     minStrength: 0.4,
     // Used to add secondary drivers (e.g. "high issue backlog") to a pitch.
     secondaryStrength: 0.5,
+  },
+
+  outreach: {
+    // Draft a CTO/VP Engineering note when the Tech debt score (Tech debt points ÷ techDebt.maxPoints × 100) is above this.
+    minTechDebtScore: 60,
   },
 };
 
@@ -81,6 +107,51 @@ const SCORING_CONFIG = {
     if (!sum) return shares;
     for (const [lang, bytes] of Object.entries(totals)) shares[lang] = bytes / sum;
     return shares;
+  }
+
+  const versionParts = (v) => { const m = /^v?(\d+)(?:\.(\d+))?/.exec(String(v || '')); return m ? [Number(m[1]), Number(m[2] || 0)] : null; };
+  const versionBelow = (v, below) => {
+    const a = versionParts(v);
+    const b = versionParts(below);
+    return !!a && !!b && (a[0] < b[0] || (a[0] === b[0] && a[1] < b[1]));
+  };
+  const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+  // Repos on end-of-life versions, from the dependency scan. findings: top 3 plain-English lines.
+  function endOfLifeSignal(deps, cfg) {
+    const E = cfg.fit.techDebt.eolVersions;
+    const scanned = ((deps && deps.repos) || []).filter((r) => r.files > 0);
+    const groups = new Map();
+    let weighted = 0;
+    let flagged = 0;
+    let flaggedActive = 0;
+    for (const repo of scanned) {
+      let hit = false;
+      for (const rule of cfg.endOfLife || []) {
+        const v = repo.versions && repo.versions[rule.tech];
+        if (!v || !versionBelow(v, rule.below)) continue;
+        hit = true;
+        const parts = versionParts(v);
+        // 0.x releases are distinct lines (React 0.14), so always show their minor.
+        const shown = parts.slice(0, parts[0] === 0 ? 2 : rule.precision || 1).join('.');
+        const key = `${rule.label} ${shown}`;
+        const g = groups.get(key) || { key, active: 0, inactive: 0 };
+        g[repo.active ? 'active' : 'inactive']++;
+        groups.set(key, g);
+      }
+      if (hit) {
+        flagged++;
+        if (repo.active) flaggedActive++;
+        weighted += repo.active ? 1 : E.inactiveWeight;
+      }
+    }
+    const findings = [...groups.values()]
+      .sort((a, b) => (b.active + b.inactive * E.inactiveWeight) - (a.active + a.inactive * E.inactiveWeight) || a.key.localeCompare(b.key))
+      .slice(0, 3)
+      .map((g) => (!g.inactive ? `${plural(g.active, 'active repo')} still on ${g.key}`
+        : !g.active ? `${plural(g.inactive, 'inactive repo')} on ${g.key}`
+          : `${g.active + g.inactive} repos on ${g.key} (${g.active} active)`));
+    return { scanned: scanned.length, flagged, flaggedActive, share: scanned.length ? weighted / scanned.length : 0, findings };
   }
 
   function scoreFit(input, result, cfg, reasons) {
@@ -135,14 +206,59 @@ const SCORING_CONFIG = {
     legacy = Math.min(legacy, L.maxPoints);
 
     // Tech debt
+    const T = fit.techDebt;
     const perRepo = result.publicRepos ? result.openIssues / result.publicRepos : 0;
-    const debt = add('Tech debt', fit.techDebt.maxPoints * linear(perRepo, fit.techDebt.fullAtIssuesPerRepo), fit.techDebt.maxPoints,
-      `${fmt(perRepo)} open issues per repo (full at ${fmt(fit.techDebt.fullAtIssuesPerRepo)})`);
+    const issuesDebt = add('Tech debt', T.openIssues.points * linear(perRepo, T.openIssues.fullAtIssuesPerRepo), T.openIssues.points,
+      `${fmt(perRepo)} open issues per repo (full at ${fmt(T.openIssues.fullAtIssuesPerRepo)})`);
+    const deps = result.dependencies;
+    let depsDebt = 0;
+    if (deps && deps.checked >= T.outdatedDeps.minChecked) {
+      const eg = deps.examples.length ? `; e.g. ${deps.examples.map((e) => `${e.name} ${e.current} → ${e.latest}`).join(', ')}` : '';
+      depsDebt = add('Tech debt', T.outdatedDeps.points * linear(deps.share, T.outdatedDeps.fullAtShare), T.outdatedDeps.points,
+        `${pct(deps.share)} of ${fmt(deps.checked)} dependencies ≥1 major version behind across ${plural(deps.activeSampled ?? deps.reposSampled, 'active repo')} (full at ${pct(T.outdatedDeps.fullAtShare)})${eg}`);
+    } else {
+      const active = deps ? deps.activeSampled ?? deps.reposSampled : 0;
+      const repos = plural(active, 'active repo');
+      const why = !deps ? 'not checked'
+        : deps.error ? `could not be checked (${deps.error})`
+          : !active ? 'not checked: no active JavaScript, Python, Go, Java or Ruby repos'
+            : !deps.manifests ? `not checked: no root manifests in ${repos}`
+              : `only ${deps.checked} could be checked in ${repos}, below ${T.outdatedDeps.minChecked}`;
+      reasons.push({ score: 'Fit', group: 'Tech debt', points: null, max: null, detail: `Outdated dependencies ${why}` });
+    }
+    const E = T.eolVersions;
+    const eol = endOfLifeSignal(deps, cfg);
+    let eolDebt = 0;
+    if (deps && !deps.error && eol.scanned >= E.minRepos) {
+      eolDebt = add('Tech debt', E.points * linear(eol.share, E.fullAtShare), E.points,
+        `end-of-life versions in ${eol.flagged} of ${plural(eol.scanned, 'scanned repo')} (${eol.flaggedActive} active), ${pct(eol.share)} weighted with inactive repos at ${E.inactiveWeight} (full at ${pct(E.fullAtShare)})${eol.findings.length ? `: ${eol.findings.join('; ')}` : ''}`);
+    } else {
+      const why = !deps ? 'not checked'
+        : deps.error ? `could not be checked (${deps.error})`
+          : !deps.reposSampled ? 'not checked: no public JavaScript, Python, Go, Java or Ruby repos'
+            : `not checked: version files found in ${eol.scanned} of ${plural(deps.reposSampled, 'repo')}, below ${E.minRepos}`;
+      reasons.push({ score: 'Fit', group: 'Tech debt', points: null, max: null, detail: `End-of-life versions ${why}` });
+    }
+    const debt = Math.min(issuesDebt + depsDebt + eolDebt, T.maxPoints);
 
     return {
       total: Math.min(10, scale + legacy + debt),
-      parts: { scale, legacy, debt },
-      facts: { perRepo, topLegacy: legacyLangs[0] || null, py2, ng, large: large.length },
+      parts: { scale, legacy, debt, issuesDebt, depsDebt, eolDebt },
+      facts: {
+        perRepo,
+        outdatedShare: depsDebt ? deps.share : null,
+        depsChecked: depsDebt ? deps.checked : 0,
+        depsExample: depsDebt && deps.examples && deps.examples.length ? deps.examples[0] : null,
+        openIssues: result.openIssues || 0,
+        openIssuesIncomplete: !!result.openIssuesIncomplete,
+        openIssuesIncludePrs: !!result.openIssuesIncludePrs,
+        publicRepos: result.publicRepos || 0,
+        eolFindings: eolDebt ? eol.findings : [],
+        topLegacy: legacyLangs[0] || null,
+        py2,
+        ng,
+        large: large.length,
+      },
     };
   }
 
@@ -180,7 +296,8 @@ const SCORING_CONFIG = {
           if (fit.facts.py2) d.push('Python 2-era repos');
           if (fit.facts.ng) d.push('AngularJS apps');
           if (fit.facts.large && !d.length) d.push('large legacy codebases');
-          if (debtStrength >= second) d.push('high issue backlog');
+          if (fit.parts.eolDebt / f.techDebt.eolVersions.points >= second && fit.facts.eolFindings.length) d.push(fit.facts.eolFindings[0]);
+          if (fit.parts.issuesDebt / f.techDebt.openIssues.points >= second) d.push('high issue backlog');
           return `${d.join(', ') || 'legacy languages'} → lead with Devin for version upgrades and migrations.`;
         },
       },
@@ -197,7 +314,24 @@ const SCORING_CONFIG = {
       {
         name: 'Tech debt play',
         strength: debtStrength,
-        pitch: () => `high open issues (${fmt(fit.facts.perRepo)} per repo) → lead with backlog burn-down.`,
+        pitch: () => {
+          const T = f.techDebt;
+          const eol = fit.parts.eolDebt >= second * T.eolVersions.points && fit.facts.eolFindings.length;
+          const deps = fit.parts.depsDebt >= second * T.outdatedDeps.points;
+          const d = [];
+          const leads = [];
+          // With no driver past the secondary threshold, name the strongest one relative to its max.
+          const shares = { issues: fit.parts.issuesDebt / T.openIssues.points, deps: fit.parts.depsDebt / T.outdatedDeps.points, eol: fit.parts.eolDebt / T.eolVersions.points };
+          const top = Object.keys(shares).reduce((a, k) => (shares[k] > shares[a] ? k : a), 'issues');
+          const fallback = !eol && !deps;
+          const issues = fit.parts.issuesDebt >= second * T.openIssues.points || (fallback && (top === 'issues' || (top === 'eol' && !fit.facts.eolFindings.length)));
+          if (fallback && top === 'eol' && fit.facts.eolFindings.length) { d.push(fit.facts.eolFindings[0]); leads.push('version upgrades'); }
+          if (fallback && top === 'deps') { d.push(`${pct(fit.facts.outdatedShare)} of dependencies a major version behind`); leads.push('dependency upgrades'); }
+          if (eol) { d.push(fit.facts.eolFindings[0]); leads.push('version upgrades'); }
+          if (deps) { d.push(`${pct(fit.facts.outdatedShare)} of dependencies a major version behind`); if (!eol) leads.push('dependency upgrades'); }
+          if (issues) { d.push(`high open issues (${fmt(fit.facts.perRepo)} per repo)`); leads.push('backlog burn-down'); }
+          return `${d.join(', ')} → lead with Devin for ${leads.join(' and ')}.`;
+        },
       },
       {
         name: 'Velocity play',
@@ -221,6 +355,41 @@ const SCORING_CONFIG = {
     return 3;
   }
 
+  // Three plain sentences built from the strongest Tech debt driver: finding, typical cost, soft ask.
+  function outreachDraft(company, fit, cfg) {
+    const T = cfg.fit.techDebt;
+    const f = fit.facts;
+    const where = `Looking at ${company}'s public GitHub repos,`;
+    const drivers = [
+      f.eolFindings.length && {
+        share: fit.parts.eolDebt / T.eolVersions.points,
+        text: [
+          `${where} I noticed ${f.eolFindings[0]}.`,
+          'Once a runtime or framework is past end of life it stops getting security patches, and the upgrade tends to stall because it touches build, test and deploy at the same time.',
+          'Is that upgrade on your roadmap this year, or has it been hard to prioritize?',
+        ],
+      },
+      f.outdatedShare !== null && {
+        share: fit.parts.depsDebt / T.outdatedDeps.points,
+        text: [
+          `${where} about ${pct(f.outdatedShare)} of the ${fmt(f.depsChecked)} dependencies I could check in recently active repos are at least one major version behind${f.depsExample ? `, including ${f.depsExample.name} ${f.depsExample.current} (latest is ${f.depsExample.latest})` : ''}.`,
+          'When that many dependencies fall behind, each upgrade gets harder to schedule, security fixes take longer to land, and engineers spend sprint time on version conflicts instead of product work.',
+          'How is your team handling dependency upgrades today?',
+        ],
+      },
+      f.openIssues > 0 && {
+        share: fit.parts.issuesDebt / T.openIssues.points,
+        text: [
+          `${where} I counted ${f.openIssuesIncomplete ? 'at least ' : ''}${fmt(f.openIssues)} open ${f.openIssuesIncludePrs ? 'issues and pull requests' : 'issues'} across ${fmt(f.publicRepos)} public repos, about ${fmt(f.perRepo)} per repo.`,
+          'A backlog that size usually means bug fixes and small improvements compete with roadmap work, and engineers spend hours each week triaging instead of shipping.',
+          'How does your team decide what gets worked down from that backlog?',
+        ],
+      },
+    ].filter(Boolean);
+    if (!drivers.length) return '';
+    return drivers.reduce((a, b) => (b.share > a.share ? b : a)).text.join(' ');
+  }
+
   // input: a parsed CSV row; result: the GitHub signals for its org. Returns null until signals exist.
   function scoreAccount(input, result, config) {
     if (!result) return null;
@@ -233,6 +402,7 @@ const SCORING_CONFIG = {
     const tier = tierFor(fitScore, timingScore, cfg);
     const play = choosePlay(input, result, fit, timing, cfg);
     const cmp = (v, min) => `${v} ${v >= min ? '≥' : '<'} ${min}`;
+    const techDebtScore = Math.round((fit.parts.debt / cfg.fit.techDebt.maxPoints) * 100);
     return {
       fit: fitScore,
       timing: timingScore,
@@ -241,6 +411,11 @@ const SCORING_CONFIG = {
       tierReason: `Fit ${cmp(fitScore, cfg.tiers.fitMin)}, Timing ${cmp(timingScore, cfg.tiers.timingMin)}`,
       play: play.name,
       pitch: play.pitch,
+      // Top end-of-life findings (plain English) when that signal scored.
+      eolFindings: fit.facts.eolFindings,
+      // 0-100; above cfg.outreach.minTechDebtScore the account gets an outreach draft.
+      techDebtScore,
+      outreachDraft: techDebtScore > cfg.outreach.minTechDebtScore ? outreachDraft(input.company, fit, cfg) : '',
       reasons,
     };
   }

@@ -5,11 +5,18 @@
   const S = window.TerritoryScoring;
   const API = 'https://api.github.com';
   const LANGUAGE_CONCURRENCY = 8;
+  // Dependency scan: root files from this many recently pushed and inactive repos, and at most this many package lookups per org.
+  const DEPENDENCY_ACTIVE_REPOS = 20;
+  const DEPENDENCY_INACTIVE_REPOS = 10;
+  const DEPENDENCY_LOOKUPS = 150;
+  // Fetched results (never the token) are kept in this browser for this long, so re-runs and reloads skip the API.
+  const RESULTS_CACHE_KEY = 'territory-planner:results';
+  const RESULTS_CACHE_HOURS = 24;
   const $ = (id) => document.getElementById(id);
 
   const els = {
     file: $('csv-file'), text: $('csv-text'), sample: $('load-sample'), parse: $('parse-status'),
-    token: $('token'), rate: $('rate-status'), fetch: $('fetch'), stop: $('stop'), exportBtn: $('export'),
+    token: $('token'), rate: $('rate-status'), fetch: $('fetch'), stop: $('stop'), clearCache: $('clear-cache'), exportBtn: $('export'),
     banner: $('banner'), summary: $('summary'), table: $('results'),
     tierCounts: [1, 2, 3].map((t) => $(`count-tier-${t}`)), scoredCount: $('count-scored'), totalCount: $('count-total'),
   };
@@ -22,8 +29,8 @@
     running: false,
     controller: null,
     rate: {},
-    // Results keyed by lowercase org, kept in memory so re-runs and duplicate rows don't spend API calls.
-    cache: new Map(),
+    // Results keyed by lowercase org, so re-runs and duplicate rows don't spend API calls. Mirrored to localStorage.
+    cache: loadStoredResults(),
   };
 
   const STATUS = {
@@ -36,6 +43,44 @@
     error: { label: 'Error', order: 2 },
     stopped: { label: 'Stopped', order: 4 },
   };
+
+  function loadStoredResults() {
+    try {
+      return L.restoreResults(localStorage.getItem(RESULTS_CACHE_KEY), Date.now(), RESULTS_CACHE_HOURS * 3600e3);
+    } catch (e) {
+      return new Map();
+    }
+  }
+
+  // Merged with what other tabs saved (newest result per org wins), minus forget. Newest first; if storage is full, drop the oldest orgs.
+  function saveStoredResults(forget = []) {
+    const merged = loadStoredResults();
+    state.cache.forEach((v, k) => { if (!merged.has(k) || v.fetchedAt >= merged.get(k).fetchedAt) merged.set(k, v); });
+    forget.forEach((k) => merged.delete(k));
+    const entries = [...merged.entries()].sort((a, b) => b[1].fetchedAt - a[1].fetchedAt);
+    for (let n = entries.length; n > 0; n--) {
+      try {
+        localStorage.setItem(RESULTS_CACHE_KEY, L.storeResults(new Map(entries.slice(0, n))));
+        return;
+      } catch (e) { /* quota exceeded or storage disabled: try fewer */ }
+    }
+    try { localStorage.removeItem(RESULTS_CACHE_KEY); } catch (e) { /* storage disabled */ }
+  }
+
+  // A cached result, unless it has aged past RESULTS_CACHE_HOURS while the tab stayed open.
+  function freshCached(key) {
+    const hit = state.cache.get(key);
+    if (hit && Date.now() - hit.fetchedAt > RESULTS_CACHE_HOURS * 3600e3) { state.cache.delete(key); return null; }
+    return hit || null;
+  }
+
+  function ago(date) {
+    const min = Math.round((Date.now() - date) / 60000);
+    if (min < 1) return 'just now';
+    if (min < 60) return `${min} min ago`;
+    const h = Math.round(min / 60);
+    return `${h} hour${h === 1 ? '' : 's'} ago`;
+  }
 
   // ---------- GitHub API ----------
 
@@ -121,6 +166,36 @@
     throw new ApiError('rate_limit', 'Search rate limit', { resource: 'search' });
   }
 
+  // ---------- Dependencies (raw.githubusercontent.com + deps.dev) ----------
+
+  // Plain GET that never carries the GitHub token. 404 -> null.
+  async function fetchPublic(url, signal, as) {
+    const host = new URL(url).host;
+    let res;
+    try {
+      res = await fetch(url, { signal });
+    } catch (e) {
+      if (e.name === 'AbortError') throw e;
+      throw new Error(`could not reach ${host}`);
+    }
+    if (res.status === 404) return null;
+    if (!res.ok) throw new Error(`${host} returned ${res.status}`);
+    return as === 'json' ? res.json() : res.text();
+  }
+
+  // Latest version per package, shared across orgs and runs.
+  const latestCache = new Map();
+
+  function fetchDependencies(repos, signal, progress) {
+    return L.scanDependencies(repos, {
+      fetchText: (url) => fetchPublic(url, signal, 'text'),
+      fetchJson: (url) => fetchPublic(url, signal, 'json'),
+      latestCache,
+      progress,
+      now: Date.now(),
+    }, { activeRepos: DEPENDENCY_ACTIVE_REPOS, inactiveRepos: DEPENDENCY_INACTIVE_REPOS, maxLookups: DEPENDENCY_LOOKUPS });
+  }
+
   async function fetchSignals(org, token, signal, progress) {
     progress('Looking up account');
     let profile;
@@ -183,6 +258,15 @@
       openIssuesIncludePrs = true;
     }
 
+    progress('Checking dependencies');
+    let dependencies;
+    try {
+      dependencies = await fetchDependencies(langRepos, signal, progress);
+    } catch (e) {
+      if (e.name === 'AbortError') throw e;
+      dependencies = { reposSampled: 0, manifests: 0, packages: 0, checked: 0, outdated: 0, share: 0, examples: [], repos: [], error: e.message };
+    }
+
     return {
       login: profile.login,
       type: profile.type,
@@ -199,6 +283,7 @@
       repoFacts: langRepos.map((x) => ({
         name: x.name, description: x.description, topics: x.topics, language: x.language, size: x.size, pushed_at: x.pushed_at,
       })),
+      dependencies,
       languageRepoCount: langRepos.length,
       languageSkipped,
       fetchedAt: new Date(),
@@ -226,11 +311,15 @@
     return Boolean(token && row.result && !row.result.languagesExact);
   }
 
-  async function run() {
+  // only: rows to scan now, skipping the cache (the per-row Scan / Rescan button). Default: every row still needing data.
+  async function run(only) {
+    if (state.running) return;
     const token = els.token.value.trim();
-    const targets = state.rows.filter((r) => needsFetch(r, token));
+    const targets = Array.isArray(only) ? only : state.rows.filter((r) => needsFetch(r, token));
     if (!targets.length) return;
-    targets.forEach((r) => { if (token && r.result && !r.result.languagesExact) state.cache.delete(r.input.github_org.toLowerCase()); });
+    targets.forEach((r) => {
+      if (Array.isArray(only) || (token && r.result && !r.result.languagesExact)) state.cache.delete(r.input.github_org.toLowerCase());
+    });
 
     state.running = true;
     state.controller = new AbortController();
@@ -249,7 +338,7 @@
       row.status = 'loading';
       scheduleRender();
       try {
-        if (!state.cache.has(key)) {
+        if (!freshCached(key)) {
           if (!inflight.has(key)) {
             inflight.set(key, fetchSignals(row.input.github_org, token, signal, (msg) => {
               state.rows.filter((r) => r.input.github_org.toLowerCase() === key && r.status === 'loading').forEach((r) => { r.message = msg; });
@@ -257,13 +346,15 @@
             }));
           }
           state.cache.set(key, await inflight.get(key));
+          saveStoredResults();
         }
         row.result = state.cache.get(key);
         row.status = 'done';
         row.message = '';
+        state.rows.forEach((r) => { if (r.status === 'done' && r.input.github_org.toLowerCase() === key) r.result = row.result; });
       } catch (e) {
         if (e.name === 'AbortError') { row.status = 'stopped'; row.message = ''; }
-        else if (e.kind === 'not_found') { row.status = 'not_found'; row.message = e.message; }
+        else if (e.kind === 'not_found') { row.status = 'not_found'; row.message = e.message; row.result = null; saveStoredResults([key]); }
         else if (e.kind === 'rate_limit') {
           row.status = 'rate_limited';
           row.message = e.reset ? `Resets at ${resetTime(e.reset)}` : '';
@@ -329,7 +420,7 @@
       els.parse.append(p);
       state.expanded.clear();
       state.rows = parsed.companies.map((input, id) => {
-        const cached = state.cache.get(input.github_org.toLowerCase());
+        const cached = freshCached(input.github_org.toLowerCase());
         return { id, input, status: cached ? 'done' : 'pending', message: '', result: cached || null };
       });
     }
@@ -389,7 +480,15 @@
     renderRate();
   }
 
-  els.fetch.addEventListener('click', run);
+  els.fetch.addEventListener('click', () => run());
+  els.clearCache.addEventListener('click', () => {
+    state.cache.clear();
+    try { localStorage.removeItem(RESULTS_CACHE_KEY); } catch (e) { /* storage disabled */ }
+    state.rows.forEach((r) => { if (r.status === 'done') { r.status = 'pending'; r.result = null; r.message = ''; } });
+    state.expanded.clear();
+    updateControls();
+    scheduleRender();
+  });
   els.stop.addEventListener('click', () => { if (state.controller) state.controller.abort(); });
   els.exportBtn.addEventListener('click', exportCSV);
 
@@ -423,7 +522,22 @@
         return b;
       },
     },
-    { key: 'company', label: 'Company', value: (row) => row.input.company, cell: (row) => text(row.input.company) },
+    {
+      key: 'company', label: 'Company', cls: 'company', value: (row) => row.input.company,
+      cell: (row) => {
+        const wrap = document.createElement('span');
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'btn btn-xs';
+        b.textContent = row.result ? 'Rescan' : 'Scan';
+        b.title = row.result ? 'Fetch fresh GitHub data for this account, skipping the cache' : 'Scan this account now';
+        b.setAttribute('aria-label', `${b.textContent} ${row.input.company}`);
+        b.disabled = state.running;
+        b.addEventListener('click', () => run([row]));
+        wrap.append(text(row.input.company), b);
+        return wrap;
+      },
+    },
     {
       key: 'github_org', label: 'GitHub org', cls: 'org', value: (row) => row.input.github_org,
       cell: (row) => {
@@ -459,6 +573,20 @@
         return wrap;
       },
     },
+    {
+      key: 'outreach', label: 'Outreach draft', cls: 'draft', value: (row) => sc(row).techDebtScore,
+      cell: (row) => {
+        if (!row.score) return text('');
+        const wrap = document.createElement('span');
+        const head = document.createElement('strong');
+        head.textContent = `Tech debt ${row.score.techDebtScore}/100`;
+        const body = document.createElement('small');
+        body.textContent = row.score.outreachDraft || `No draft: at or below ${S.SCORING_CONFIG.outreach.minTechDebtScore}`;
+        if (!row.score.outreachDraft) body.className = 'muted';
+        wrap.append(head, body);
+        return wrap;
+      },
+    },
     { key: 'eng_headcount', label: 'Eng headcount', num: true, value: (row) => row.input.eng_headcount, cell: (row) => text(num(row.input.eng_headcount)) },
     { key: 'hiring_engineers', label: 'Hiring eng', value: (row) => row.input.hiring_engineers, cell: (row) => text(row.input.hiring_engineers) },
     { key: 'recent_funding', label: 'Recent funding', value: (row) => row.input.recent_funding, cell: (row) => text(row.input.recent_funding) },
@@ -471,6 +599,19 @@
         if (r(row).openIssuesIncomplete) return approx(`≥ ${num(r(row).openIssues)}`, 'GitHub search timed out and returned a partial count, so the real number may be higher.');
         if (!r(row).openIssuesIncludePrs) return text(num(r(row).openIssues));
         return approx(`${num(r(row).openIssues)}*`, 'Search API unavailable, so this is the repos\' open_issues_count, which includes open pull requests.');
+      },
+    },
+    {
+      key: 'outdatedDeps', label: 'Outdated deps', num: true,
+      value: (row) => (r(row).dependencies && r(row).dependencies.checked ? r(row).dependencies.share : null),
+      cell: (row) => {
+        const d = r(row).dependencies;
+        if (!d) return text('');
+        if (d.error) return approx('—', `Dependencies could not be checked: ${d.error}`);
+        if (!d.checked) return approx('—', `No checkable dependencies in ${d.activeSampled} active JavaScript/Python/Go/Java/Ruby repos.`);
+        const span = text(`${Math.round(d.share * 100)}%`);
+        span.title = `${d.outdated} of ${d.checked} declared dependencies are at least one major version behind, in ${d.activeSampled} recently pushed repos.`;
+        return span;
       },
     },
     { key: 'stars', label: 'Stars', num: true, value: (row) => r(row).stars, cell: (row) => text(num(r(row).stars)) },
@@ -498,7 +639,8 @@
         s.className = `status ${row.status}`;
         const wrap = document.createElement('span');
         wrap.textContent = STATUS[row.status].label;
-        if (row.message) { const sm = document.createElement('small'); sm.textContent = row.message; wrap.append(sm); }
+        const note = row.message || (row.status === 'done' && row.result && row.result.fetchedAt ? `Scanned ${ago(row.result.fetchedAt)}` : '');
+        if (note) { const sm = document.createElement('small'); sm.textContent = note; wrap.append(sm); }
         s.append(wrap);
         return s;
       },
@@ -565,6 +707,11 @@
     const head = document.createElement('p');
     head.textContent = `Tier ${row.score.tier}: ${row.score.tierReason}. ${row.score.play}: ${row.score.pitch}`;
     inner.append(head);
+    if (row.score.eolFindings.length) {
+      const eol = document.createElement('p');
+      eol.textContent = `End-of-life findings: ${row.score.eolFindings.join('; ')}.`;
+      inner.append(eol);
+    }
     const grid = document.createElement('div');
     grid.className = 'why-grid';
     ['Fit', 'Timing'].forEach((kind) => {
@@ -674,6 +821,7 @@
     else if (pending && state.rows.every((r) => !needsFetch(r, token) || r.status === 'done')) els.fetch.textContent = 'Fetch exact languages';
     else els.fetch.textContent = 'Fetch GitHub signals';
     els.stop.hidden = !state.running;
+    els.clearCache.disabled = state.running || !state.cache.size;
     els.exportBtn.disabled = state.running || !state.rows.some((r) => r.result);
     els.sample.disabled = state.running;
     els.file.disabled = state.running;
@@ -682,8 +830,8 @@
 
   function exportCSV() {
     updateScores();
-    const header = ['company', 'github_org', 'tier', 'fit', 'timing', 'play', 'pitch', 'eng_headcount', 'hiring_engineers', 'recent_funding', 'public_repos',
-      'active_repos_90d', 'open_issues', 'open_issues_note', 'stars', 'top_languages', 'languages_method', 'status', 'notes'];
+    const header = ['company', 'github_org', 'tier', 'fit', 'timing', 'play', 'pitch', 'tech_debt_score', 'outreach_draft', 'eng_headcount', 'hiring_engineers', 'recent_funding', 'public_repos',
+      'active_repos_90d', 'open_issues', 'open_issues_note', 'outdated_deps_share', 'deps_checked', 'eol_findings', 'stars', 'top_languages', 'languages_method', 'status', 'notes'];
     header.push('fit_reasons', 'timing_reasons');
     const byTier = (a, b) => a.score.tier - b.score.tier || b.score.combined - a.score.combined || a.id - b.id;
     const reasons = (score, kind) => score.reasons
@@ -695,8 +843,11 @@
         row.input.company, row.input.github_org,
         row.score ? row.score.tier : '', row.score ? row.score.fit : '', row.score ? row.score.timing : '',
         row.score ? row.score.play : '', row.score ? row.score.pitch : '',
+        row.score.techDebtScore, row.score.outreachDraft,
         row.input.eng_headcount, row.input.hiring_engineers, row.input.recent_funding,
         res.publicRepos, res.activeRepos, res.openIssues, res.openIssuesIncomplete ? 'partial_search_result' : res.openIssuesIncludePrs ? 'includes_prs' : '',
+        res.dependencies && res.dependencies.checked ? Math.round(res.dependencies.share * 100) / 100 : '', res.dependencies ? res.dependencies.checked : '',
+        (row.score.eolFindings || []).join('; '),
         res.stars, res.languages ? L.formatLanguages(res.languages) : '',
         row.result ? (res.languagesExact ? 'exact_bytes' : 'estimated_by_repo_size') : '',
         STATUS[row.status].label, row.input.notes,
@@ -720,4 +871,16 @@
   render();
   updateControls();
   refreshRateLimit();
+
+  // ?scan=<github_org>[&company=Name&headcount=N&hiring=Y&funding=Y] loads that one account and scans it (cached if recent).
+  const params = new URLSearchParams(location.search);
+  if (params.get('scan')) {
+    const org = params.get('scan');
+    els.text.value = L.toCSV([
+      ['company', 'github_org', 'eng_headcount', 'hiring_engineers', 'recent_funding'],
+      [params.get('company') || L.normalizeOrg(org), L.normalizeOrg(org), params.get('headcount') || '', params.get('hiring') || '', params.get('funding') || ''],
+    ]);
+    setRowsFromText(els.text.value);
+    run();
+  }
 })();
