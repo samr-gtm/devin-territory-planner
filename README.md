@@ -108,10 +108,10 @@ All weights and thresholds are in the `SCORING_CONFIG` object at the top of [`sc
 
 | Signal | Max points | How it scores |
 |---|---|---|
-| Engineering scale | 3 | Public repos (1.5) and engineering headcount (1.5; `eng_headcount`, or Apollo's engineering department count for Scan), log-scaled, full at 500 repos / 2,000 engineers. If headcount is blank, repos carry all 3 points |
-| Legacy and migration | 3 | Share of code in weighted legacy languages (Java, COBOL, PHP, Perl, VB, Fortran, …), full at 40% (2). Python repos last pushed before 2020, as a proxy for Python 2 (0.5). AngularJS repos matched by name, description or topic (0.5). Repos over 100 MB in a legacy language (1). Capped at 3 |
+| Scale | 3 | **Scan (YC) rows:** team size on YC, 0 at 5 people, full from 15 to 150, tapering to half at 500 (a sweet spot: big enough to need leverage, small enough to feel the headcount limit). **CSV rows:** public repos (1.5) and `eng_headcount` (1.5), log-scaled, full at 500 repos / 2,000 engineers; if headcount is blank, repos carry all 3 points |
+| Legacy and migration | 2 | Share of code in weighted legacy languages (Java, COBOL, PHP, Perl, VB, Fortran, …), full at 40% (2). Python repos last pushed before 2020, as a proxy for Python 2 (0.5). AngularJS repos matched by name, description or topic (0.5). Repos over 100 MB in a legacy language (1). Capped at 2 |
 | Tech debt | 2 | Open issues per public repo, full at 15 (1). Share of dependencies a major version behind, full at 50%; needs 10 checked dependencies (1). End-of-life versions: flagged repos ÷ scanned repos, where an active repo counts 1 and an inactive one 0.25, full at 30%; needs 3 scanned repos (1). Capped at 2. Missing data scores 0 with the reason shown, so accounts without public repos are not penalized |
-| AI coding tool adoption | 2 | Share of the 10 most recently pushed repos with a tool file such as `CLAUDE.md`, `AGENTS.md`, `.cursorrules`, `.github/copilot-instructions.md` or `.windsurfrules`, full at 30%; needs 2 repos (1). PRs opened by AI coding agents (Copilot agent, Devin, Claude, Cursor, Jules) in the last 12 months, full at 10 (0.5). Job posts naming an AI coding tool, full at 2 posts (0.5). The tool list is `SCORING_CONFIG.aiCodingTools`. Accounts with Devin PRs are labelled "Existing Devin user" in the pitch |
+| AI coding tool adoption | 3 | Share of the 10 most recently pushed repos with a tool file such as `CLAUDE.md`, `AGENTS.md`, `.cursorrules`, `.github/copilot-instructions.md` or `.windsurfrules`, full at 30%; needs 2 repos (1.5). PRs opened by AI coding agents (Copilot agent, Devin, Claude, Cursor, Jules) in the last 12 months, full at 10 (0.75). Job posts naming an AI coding tool, full at 2 posts (0.75). The tool list is `SCORING_CONFIG.aiCodingTools`. Accounts with Devin PRs are labelled "Existing Devin user" in the pitch |
 
 End-of-life thresholds live in `SCORING_CONFIG.endOfLife`; edit `below` to change what counts as outdated:
 
@@ -130,9 +130,9 @@ End-of-life thresholds live in `SCORING_CONFIG.endOfLife`; edit `below` to chang
 
 | Signal | Max points | How it scores |
 |---|---|---|
-| Engineering hiring | 3 | Open engineering roles on the public job board ÷ engineering headcount, full at 15 per 100 engineers; or the count, full at 10, when headcount is unknown. Sales, solutions and support engineers don't count. `hiring_engineers` = Y earns full points |
-| Funding | 3 | Months since the latest round in Apollo: full within 6 months, fading to 0 at 18. `recent_funding` = Y earns full points |
-| Headcount growth | 2 | Apollo 12-month headcount growth, full at 30% (6-month growth × 2 if that's all Apollo has). Shrinking scores 0 |
+| Engineering hiring | 3 | **Scan (YC) rows:** YC's hiring flag (1) plus open engineering roles on the public Greenhouse, Lever or Ashby board ÷ team size, full at 15 per 100 people (2). **CSV rows:** `hiring_engineers` = Y earns full points. Sales, solutions and support engineers don't count |
+| Funding | 3 | **Scan (YC) rows:** the batch's Demo Day stands in for the seed round: full within 12 months, fading to 0 at 36; the current batch gets full points. **CSV rows:** `recent_funding` = Y earns full points |
+| Headcount growth | 2 | **Scan (YC) rows only, an estimate:** team size ÷ years since Demo Day (at least half a year), full at 25 people a year. YC has no headcount history, so a company that grew fast and then stalled still scores |
 | Recent activity | 2 | Repos pushed in the last 90 days (full at 100) and the share of repos active (full at 50%) |
 
 **Tier:** Tier 1 = Fit ≥ 7 and Timing ≥ 6. Tier 2 = Fit ≥ 7 or Timing ≥ 6. Tier 3 = everything else.
@@ -141,7 +141,7 @@ End-of-life thresholds live in `SCORING_CONFIG.endOfLife`; edit `below` to chang
 
 | Play | Driven by | Pitch angle |
 |---|---|---|
-| Leverage play | Headcount growth + hiring + AI adoption | "headcount up 48% in 12 months, 9 open engineering roles, already using Claude Code and Cursor → lead with Devin as capacity for the team they have." |
+| Leverage play | Headcount growth + hiring + AI adoption | "40 people, about 20 added a year since YC, 9 open engineering roles, already using Claude Code and Cursor → lead with Devin as capacity for the team they have." |
 | Migration play | Legacy and migration | e.g. "Java-heavy, high issue backlog → lead with Devin for version upgrades and migrations." |
 | Capacity play | Hiring + funding | "hiring engineers + recent funding → lead with Devin as added engineering capacity." |
 | Tech debt play | Tech debt | "high open issues (12 per repo) → lead with Devin for backlog burn-down." or "4 active repos still on Node 14 → lead with Devin for version upgrades." |
@@ -154,7 +154,7 @@ End-of-life thresholds live in `SCORING_CONFIG.endOfLife`; edit `below` to chang
 
 The draft is shown in the Outreach draft column and exported as `tech_debt_score` and `outreach_draft`. The templates are in `outreachDraft` in `scoring.js`.
 
-Without a token, the legacy language share uses estimated languages. Add a token to score on exact bytes. For CSV rows, hiring and funding come only from the CSV, so leaving them blank caps Timing at 2 (activity), and no CSV account can reach Tier 1. Missing Apollo, job-board or AI-tool data scores 0 with the reason shown; it never subtracts.
+Without a token, the legacy language share uses estimated languages. Add a token to score on exact bytes. For CSV rows, hiring and funding come only from the CSV, so leaving them blank caps Timing at 2 (activity), and no CSV account can reach Tier 1. Missing YC, job-board or AI-tool data scores 0 with the reason shown; it never subtracts.
 
 ## Input
 

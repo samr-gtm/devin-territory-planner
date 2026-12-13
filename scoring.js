@@ -14,9 +14,12 @@ const SCORING_CONFIG = {
       repos: { points: 1.5, fullAt: 500 },
       // If eng_headcount is blank, repos get these points too, so a missing value isn't a penalty.
       engHeadcount: { points: 1.5, fullAt: 2000 },
+      // Scan (YC) rows score team size instead of repos and engineers: 0 at rampFrom people, full from fullFrom to fullTo,
+      // then tapering to taperFloor × points at taperTo. CSV rows keep the repo/headcount rule above.
+      teamSize: { points: 3, rampFrom: 5, fullFrom: 15, fullTo: 150, taperTo: 500, taperFloor: 0.5 },
     },
     legacy: {
-      maxPoints: 3,
+      maxPoints: 2,
       // Share of code bytes in these languages, each multiplied by its weight.
       languages: {
         points: 2,
@@ -47,13 +50,13 @@ const SCORING_CONFIG = {
     // AI coding tool adoption: the team already ships with AI help, so an autonomous agent is the next step.
     // Missing data scores 0, never a penalty.
     aiAdoption: {
-      maxPoints: 2,
+      maxPoints: 3,
       // Share of recently pushed repos with a tool config file (CLAUDE.md, .cursorrules, ...). Needs this many repos scanned.
-      configFiles: { points: 1, fullAtShare: 0.3, minRepos: 2, maxRepos: 10 },
+      configFiles: { points: 1.5, fullAtShare: 0.3, minRepos: 2, maxRepos: 10 },
       // PRs opened by AI coding agents (Copilot agent, Devin, Claude, Cursor, Jules) in the last 12 months.
-      botPrs: { points: 0.5, fullAt: 10 },
+      botPrs: { points: 0.75, fullAt: 10 },
       // Public job posts that name an AI coding tool.
-      jobMentions: { points: 0.5, fullAtPosts: 2 },
+      jobMentions: { points: 0.75, fullAtPosts: 2 },
     },
   },
 
@@ -87,13 +90,15 @@ const SCORING_CONFIG = {
 
   // Timing (0-10): is there a reason to reach out now?
   timing: {
-    // Open engineering roles on the company's public job board (Greenhouse, Lever, Ashby) relative to engineering headcount,
-    // or as a count when headcount is unknown. hiring_engineers = Y in the CSV earns full points.
-    hiring: { points: 3, fullAtRolesPerEngineer: 0.15, fullAtRoles: 10 },
-    // Months since the latest round (Apollo): full points within fullWithinMonths, fading to 0 at zeroAfterMonths. recent_funding = Y earns full points.
-    funding: { points: 3, fullWithinMonths: 6, zeroAfterMonths: 18 },
-    // 12-month total headcount growth from Apollo, in percent (6-month growth × 2 if that's all there is). Shrinking scores 0.
-    headcountGrowth: { points: 2, fullAtPct: 30 },
+    // hiring_engineers = Y in the CSV earns full points. Otherwise, open engineering roles on the company's public job board
+    // (Greenhouse, Lever, Ashby): for Scan (YC) rows, YC's hiring flag earns ycHiringFlag and roles ÷ team size earn the rest
+    // (full at fullAtRolesPerPerson); for CSV rows, roles ÷ eng_headcount (full at fullAtRolesPerEngineer), or the count when headcount is blank.
+    hiring: { points: 3, ycHiringFlag: 1, fullAtRolesPerPerson: 0.15, fullAtRolesPerEngineer: 0.15, fullAtRoles: 10 },
+    // Scan (YC) rows: the batch's Demo Day stands in for the seed round. Full points within fullWithinMonths, fading to 0 at zeroAfterMonths.
+    // recent_funding = Y earns full points.
+    funding: { points: 3, fullWithinMonths: 12, zeroAfterMonths: 36 },
+    // Scan (YC) rows: an estimate of growth, team size ÷ years since the batch (at least minYears), full at fullAtPeoplePerYear.
+    headcountGrowth: { points: 2, fullAtPeoplePerYear: 25, minYears: 0.5 },
     activity: {
       maxPoints: 2,
       activeRepos: { points: 1, fullAt: 100 },
@@ -184,13 +189,8 @@ const SCORING_CONFIG = {
     return { scanned: scanned.length, flagged, flaggedActive, share: scanned.length ? weighted / scanned.length : 0, findings };
   }
 
-  function scoreFit(input, result, cfg, reasons) {
-    const fit = cfg.fit;
-    const add = (group, points, max, detail) => { reasons.push({ score: 'Fit', group, points: round1(points), max, detail }); return points; };
-
-    if (result.noGithub) reasons.push({ score: 'Fit', group: 'Scale', points: null, max: null, detail: `${result.noGithub}, so GitHub signals score 0` });
-
-    // Scale
+  // CSV rows: public repos plus engineering headcount, log-scaled.
+  function scaleFromRepos(input, result, fit, add, reasons) {
     const headcount = input.eng_headcount;
     const hasHeadcount = headcount !== null && headcount !== undefined;
     const repoMax = fit.scale.repos.points + (hasHeadcount ? 0 : fit.scale.engHeadcount.points);
@@ -202,7 +202,26 @@ const SCORING_CONFIG = {
     } else {
       reasons.push({ score: 'Fit', group: 'Scale', points: null, max: null, detail: 'eng_headcount blank, so repo count carries all scale points' });
     }
-    scale = Math.min(scale, fit.scale.maxPoints);
+    return Math.min(scale, fit.scale.maxPoints);
+  }
+
+  function scoreFit(input, result, cfg, reasons) {
+    const fit = cfg.fit;
+    const add = (group, points, max, detail) => { reasons.push({ score: 'Fit', group, points: round1(points), max, detail }); return points; };
+
+    if (result.noGithub) reasons.push({ score: 'Fit', group: 'Scale', points: null, max: null, detail: `${result.noGithub}, so GitHub signals score 0` });
+
+    // Scale
+    const team = input.yc ? input.yc.teamSize : null;
+    let scale;
+    if (team) {
+      const Z = fit.scale.teamSize;
+      const value = team < Z.fullFrom ? clamp01((team - Z.rampFrom) / (Z.fullFrom - Z.rampFrom))
+        : team <= Z.fullTo ? 1 : 1 - (1 - Z.taperFloor) * clamp01((team - Z.fullTo) / (Z.taperTo - Z.fullTo));
+      scale = add('Scale', Z.points * value, Z.points, `${fmt(team)} people on YC (full at ${fmt(Z.fullFrom)}–${fmt(Z.fullTo)}, half at ${fmt(Z.taperTo)})`);
+    } else {
+      scale = scaleFromRepos(input, result, fit, add, reasons);
+    }
 
     // Legacy and migration
     const L = fit.legacy;
@@ -340,7 +359,7 @@ const SCORING_CONFIG = {
 
   function scoreTiming(input, result, cfg, reasons, now) {
     const t = cfg.timing;
-    const apollo = input.apollo || {};
+    const yc = input.yc || {};
     const add = (group, points, max, detail) => { reasons.push({ score: 'Timing', group, points: round1(points), max, detail }); return points; };
     const note = (group, detail) => reasons.push({ score: 'Timing', group, points: null, max: null, detail });
     const facts = {};
@@ -351,6 +370,18 @@ const SCORING_CONFIG = {
     let hiring = 0;
     if (input.hiring_engineers === 'Y') {
       hiring = add('Hiring', H.points, H.points, 'hiring_engineers = Y');
+    } else if (input.yc) {
+      hiring = add('Hiring', yc.isHiring ? H.ycHiringFlag : 0, H.ycHiringFlag, yc.isHiring ? 'hiring on YC' : 'not marked as hiring on YC');
+      const rolesMax = H.points - H.ycHiringFlag;
+      if (jobs && !jobs.error && yc.teamSize) {
+        facts.engRoles = jobs.engineering;
+        const eg = jobs.examples.length ? `, e.g. ${jobs.examples.slice(0, 2).join('; ')}` : '';
+        hiring += add('Hiring', rolesMax * linear(jobs.engineering / yc.teamSize, H.fullAtRolesPerPerson), rolesMax,
+          `${plural(jobs.engineering, 'open engineering role')} on ${jobs.source} for a team of ${fmt(yc.teamSize)}, ${fmt((jobs.engineering / yc.teamSize) * 100)} per 100 people (full at ${fmt(H.fullAtRolesPerPerson * 100)})${eg}`);
+      } else {
+        add('Hiring', 0, rolesMax, jobs && jobs.error ? `job board could not be checked (${jobs.error})` : 'no public Greenhouse, Lever or Ashby job board found');
+      }
+      hiring = Math.min(hiring, H.points);
     } else if (jobs && !jobs.error) {
       const hc = input.eng_headcount;
       const value = hc ? linear(jobs.engineering / hc, H.fullAtRolesPerEngineer) : linear(jobs.engineering, H.fullAtRoles);
@@ -367,31 +398,32 @@ const SCORING_CONFIG = {
     // Funding
     const F = t.funding;
     let funding = 0;
-    const roundAt = Date.parse(apollo.latestFundingDate || '');
+    const roundAt = Date.parse(yc.batchDate || '');
     if (input.recent_funding === 'Y') {
       funding = add('Funding', F.points, F.points, 'recent_funding = Y');
     } else if (Number.isFinite(roundAt)) {
       const months = Math.max(0, (now - roundAt) / MONTH_MS);
       const value = months <= F.fullWithinMonths ? 1 : clamp01((F.zeroAfterMonths - months) / (F.zeroAfterMonths - F.fullWithinMonths));
       facts.fundingMonths = months;
-      facts.fundingStage = apollo.latestFundingStage || 'funding round';
-      funding = add('Funding', F.points * value, F.points,
-        `${facts.fundingStage} ${Math.round(months)} months ago (full within ${F.fullWithinMonths}, 0 after ${F.zeroAfterMonths})`);
+      facts.fundingStage = `YC ${yc.batch}`;
+      funding = add('Funding', F.points * value, F.points, roundAt > now
+        ? `YC ${yc.batch}, the current batch: seed round expected at Demo Day`
+        : `YC ${yc.batch} Demo Day ${Math.round(months)} months ago, treated as the seed round (full within ${F.fullWithinMonths}, 0 after ${F.zeroAfterMonths})`);
     } else {
-      add('Funding', 0, F.points, `recent_funding ${input.recent_funding ? '= N' : 'blank'}${input.apollo ? '; no funding round in Apollo' : ''}`);
+      add('Funding', 0, F.points, `recent_funding ${input.recent_funding ? '= N' : 'blank'}${input.yc ? '; no YC batch date' : ''}`);
     }
 
     // Headcount growth
     const G = t.headcountGrowth;
     let growth = 0;
-    const g12 = typeof apollo.growth12 === 'number' ? apollo.growth12 : typeof apollo.growth6 === 'number' ? apollo.growth6 * 2 : null;
-    if (g12 !== null) {
-      facts.growthPct = g12;
-      const est = typeof apollo.growth12 !== 'number' ? ' (6-month growth × 2)' : '';
-      growth = add('Headcount growth', G.points * linear(g12, G.fullAtPct), G.points,
-        `headcount ${g12 >= 0 ? 'up' : 'down'} ${fmt(Math.abs(g12))}% in 12 months${est}${apollo.employees ? `, now about ${fmt(apollo.employees)} employees` : ''} (full at ${G.fullAtPct}%)`);
+    if (yc.teamSize && Number.isFinite(roundAt)) {
+      const years = Math.max(G.minYears, (now - roundAt) / (12 * MONTH_MS));
+      const rate = yc.teamSize / years;
+      facts.growthPerYear = rate;
+      growth = add('Headcount growth', G.points * linear(rate, G.fullAtPeoplePerYear), G.points,
+        `about ${fmt(rate)} people a year: ${fmt(yc.teamSize)} people ${fmt(years)} years after YC ${yc.batch} (estimate; full at ${fmt(G.fullAtPeoplePerYear)})`);
     } else {
-      note('Headcount growth', input.apollo ? 'no headcount growth in Apollo' : 'only available for accounts found by Scan (Apollo)');
+      note('Headcount growth', input.yc ? 'no team size or batch on YC' : 'only available for accounts found by Scan (YC)');
     }
 
     // Activity
@@ -417,9 +449,10 @@ const SCORING_CONFIG = {
         strength: (timing.parts.growth + timing.parts.hiring + fit.parts.ai) / (t.headcountGrowth.points + t.hiring.points + A.maxPoints),
         pitch: () => {
           const d = [];
-          if (timing.facts.growthPct > 0) d.push(`headcount up ${fmt(timing.facts.growthPct)}% in 12 months`);
+          if (timing.facts.growthPerYear > 0) d.push(`${fmt(input.yc.teamSize)} people, about ${fmt(timing.facts.growthPerYear)} added a year since YC`);
           if (input.hiring_engineers === 'Y') d.push('hiring engineers');
           else if (timing.facts.engRoles) d.push(plural(timing.facts.engRoles, 'open engineering role'));
+          else if (input.yc && input.yc.isHiring) d.push('hiring on YC');
           const tools = fit.facts.aiTools.filter((x) => x !== 'Devin');
           if (tools.length) d.push(`already using ${toolList(tools.slice(0, 2))}`);
           return `${d.join(', ') || 'growing team'} → lead with Devin as capacity for the team they have.`;
@@ -446,8 +479,9 @@ const SCORING_CONFIG = {
           const d = [];
           if (input.hiring_engineers === 'Y') d.push('hiring engineers');
           else if (timing.facts.engRoles) d.push(plural(timing.facts.engRoles, 'open engineering role'));
+          else if (input.yc && input.yc.isHiring) d.push('hiring on YC');
           if (input.recent_funding === 'Y') d.push('recent funding');
-          else if (timing.parts.funding > 0) d.push(`${timing.facts.fundingStage} ${Math.round(timing.facts.fundingMonths)} months ago`);
+          else if (timing.parts.funding > 0) d.push(`${timing.facts.fundingStage} (${Math.round(timing.facts.fundingMonths)} months ago)`);
           return `${d.join(' + ')} → lead with Devin as added engineering capacity.`;
         },
       },
@@ -531,7 +565,7 @@ const SCORING_CONFIG = {
     return drivers.reduce((a, b) => (b.share > a.share ? b : a)).text.join(' ');
   }
 
-  // input: a CSV row or a company found by Scan (with input.apollo); result: its GitHub, job-board and AI-tool signals.
+  // input: a CSV row or a company found by Scan (with input.yc); result: its GitHub, job-board and AI-tool signals.
   // Returns null until signals exist. now: ms timestamp for funding recency (defaults to the current time).
   function scoreAccount(input, result, config, now) {
     if (!result) return null;
