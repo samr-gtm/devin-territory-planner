@@ -1,7 +1,0 @@
-name = "territory-planner-apollo"
-main = "worker.js"
-compatibility_date = "2026-12-01"
-
-# Origins allowed to call the Worker (comma-separated). Secrets are set with `wrangler secret put`, never here.
-[vars]
-ALLOWED_ORIGINS = "https://samr-gtm.github.io,http://localhost:8080"

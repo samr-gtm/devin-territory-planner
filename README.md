@@ -1,17 +1,17 @@
 # devin-territory-planner
 
-A static web app for territory planning. **Scan** finds US AI companies with 1–500 employees in Apollo, checks each one's public GitHub org, job board and AI coding tools, and scores and tiers them. A CSV of companies and GitHub orgs still works as a fallback.
+A static web app for territory planning. **Scan** finds active US AI companies with up to 500 people in the YC company directory, checks each one's public GitHub org, job board and AI coding tools, and scores and tiers them. A CSV of companies and GitHub orgs still works as a fallback.
 
 **Live:** https://samr-gtm.github.io/devin-territory-planner/
 
-Plain HTML, CSS and JavaScript. No build step and no dependencies. The only server piece is a one-file Cloudflare Worker that holds the Apollo API key for Scan.
+Plain HTML, CSS and JavaScript. No build step, no dependencies, no server and no API keys.
 
 ## Scan: find and score AI companies
 
 One click runs discovery, enrichment and scoring:
 
-1. **Discovery (Apollo, through the Worker):** Company Search with `q_organization_keyword_tags` = artificial intelligence, machine learning, llm, ai-native, generative ai; `organization_num_employees_ranges` = 1–500; `organization_locations` = United States; optionally a minimum 12-month headcount growth.
-2. **Enrichment (Apollo, through the Worker):** Bulk Company Enrichment adds 6- and 12-month headcount growth, engineering headcount, the latest funding round and the website domain.
+1. **Discovery (YC directory):** the [yc-oss](https://github.com/yc-oss/api) mirror of [ycombinator.com/companies](https://www.ycombinator.com/companies), refreshed daily and readable from the browser. Scan downloads the `artificial-intelligence`, `machine-learning`, `generative-ai`, `ai` and `ai-assistant` tag lists and keeps active companies in the United States with a website and between the minimum team size (default 10) and 500 people.
+2. **Ranking:** every match is scored on its YC fields alone (team size, batch, stage, hiring flag), and the top N (default 25) go on to the full check.
 3. **Public signals (browser):** for each company,
    - the GitHub org whose profile website is on the company's domain (likely logins first, then GitHub's org search; a name match alone is not accepted). With no match, GitHub signals score 0 and the company is scored on the rest;
    - the usual GitHub signals and Tech debt scan;
@@ -19,29 +19,15 @@ One click runs discovery, enrichment and scoring:
    - open roles on the company's public Greenhouse, Lever or Ashby job board, matched by domain or name.
 4. **Scoring:** the same Fit, Timing, tier, play and outreach rules as CSV rows. Rows fill in as each company finishes.
 
-**Sources:** Apollo's API and public APIs only (GitHub REST, raw.githubusercontent.com, deps.dev and the Greenhouse, Lever and Ashby job-board APIs). Nothing is scraped, and no LinkedIn data is used.
+**Sources:** public APIs and feeds only (the yc-oss directory mirror, GitHub REST, raw.githubusercontent.com, deps.dev and the Greenhouse, Lever and Ashby job-board APIs). Nothing is scraped, and no LinkedIn data is used.
 
-**Apollo credits:** Company Search is 1 credit per page (up to 100 companies) and enrichment is 1 credit per company, so a 25-company Scan costs about 26 credits. Apollo results are saved in the browser for 7 days, so running the same Scan again costs nothing; **Clear cache** forgets them.
+**Limits of the YC directory:** it only covers YC companies, team sizes are self-reported and updated irregularly, and it has no headcount history or funding amounts. The directory is saved in the browser for 24 hours; **Clear cache** forgets it.
 
 **GitHub requests:** each company takes about 10 GitHub requests (finding the org plus its signals). Paste a GitHub token for anything over a handful of companies: the unauthenticated limit is 60 per hour.
 
-### Set up the Worker
-
-Apollo doesn't accept calls from a browser page, and a key in page code would be public, so the key lives in a Cloudflare Worker ([`worker/worker.js`](worker/worker.js)). It only exposes `POST /discover` and `POST /jobs`, only answers the origins in `ALLOWED_ORIGINS` and callers with the `ACCESS_CODE`, and returns a trimmed set of company fields. The Worker refuses to run until both secrets are set.
-
-```bash
-cd worker
-npx wrangler login
-npx wrangler secret put APOLLO_API_KEY      # an Apollo API key with search + enrichment access
-npx wrangler secret put ACCESS_CODE         # required: callers must send this code, so a found Worker URL can't spend your credits
-npx wrangler deploy                          # prints https://territory-planner-apollo.<you>.workers.dev
-```
-
-Edit `ALLOWED_ORIGINS` in [`worker/wrangler.toml`](worker/wrangler.toml) if you serve the planner from somewhere other than GitHub Pages or `http://localhost:8080`. Then paste the Worker URL and the access code into the planner. The URL is remembered in the browser; the access code is not.
-
 ### CSV fallback
 
-Click **Use a CSV instead** to upload or paste a CSV, as before (see [Input](#input)). CSV rows get the new AI coding tool signal from their GitHub org. Hiring and funding come from the CSV's Y/N columns, and headcount growth is only available through Scan.
+Click **Use a CSV instead** to upload or paste a CSV, as before (see [Input](#input)). CSV rows get the new AI coding tool signal from their GitHub org. Hiring and funding come from the CSV's Y/N columns, and team size, batch and growth are only available through Scan.
 
 ## Demo: scan one account live
 
@@ -245,7 +231,5 @@ node --test
 | `sample-companies.csv` | Sample input |
 | `demo.sh` | Serves the folder and opens it scanning one account |
 | `scoring.js` | `SCORING_CONFIG` weights plus Fit, Timing, tier and play rules |
-| `worker/worker.js`, `worker/wrangler.toml` | Cloudflare Worker that holds the Apollo key and runs Company Search + Bulk Enrichment for Scan |
 | `tests/lib.test.js` | Unit tests for `lib.js` |
 | `tests/scoring.test.js` | Unit tests for `scoring.js` |
-| `tests/worker.test.mjs` | Unit tests for the Worker (origins, access code, Apollo filters, field trimming) |

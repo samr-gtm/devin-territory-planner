@@ -583,7 +583,7 @@ function detectVersions(filename, text) {
     return out;
   }
 
-  // ---------- Discovery (Apollo via the Worker) and enrichment ----------
+  // ---------- Discovery (YC directory) and enrichment ----------
 
   function hostOf(url) {
     const s = String(url || '').trim();
@@ -593,36 +593,61 @@ function detectVersions(filename, text) {
 
   const finite = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 
-  // One company from the Worker's /discover (Apollo search + enrichment) -> a planner input row.
-  // github_org is filled in later by matchGithubOrg; until then the row has no GitHub signals.
-  function companyFromApollo(o) {
-    const events = (o.funding_events || []).filter((f) => f && f.date).sort((a, b) => Date.parse(b.date) - Date.parse(a.date));
-    const eng = o.departmental_head_count ? finite(o.departmental_head_count.engineering) : null;
-    const domain = o.primary_domain || hostOf(o.website_url);
+  // YC directory (community mirror of ycombinator.com/companies, refreshed daily): one JSON list per tag, CORS-enabled.
+  const YC_API = 'https://yc-oss.github.io/api/tags/';
+  const YC_TAGS = ['artificial-intelligence', 'machine-learning', 'generative-ai', 'ai', 'ai-assistant'];
+  // Demo Day month of each batch season, when YC companies typically raise their seed round.
+  const YC_DEMO_MONTH = { winter: 3, spring: 6, summer: 9, fall: 12 };
+
+  // "Summer 2024" -> 2024-09-01 (that batch's Demo Day), or null.
+  function ycBatchDate(batch) {
+    const m = /^(winter|spring|summer|fall)\s+(\d{4})$/i.exec(String(batch || '').trim());
+    if (!m) return null;
+    return new Date(Date.UTC(Number(m[2]), YC_DEMO_MONTH[m[1].toLowerCase()] - 1, 1)).toISOString();
+  }
+
+  function companyFromYc(x) {
+    const domain = hostOf(x.website);
     return {
-      company: o.name || domain,
+      company: x.name || domain,
       github_org: '',
-      // Apollo reports 0 when it has no department breakdown, so treat 0 as unknown.
-      eng_headcount: eng ? eng : null,
+      eng_headcount: null,
       hiring_engineers: '',
       recent_funding: '',
-      notes: [o.city, o.state].filter(Boolean).join(', '),
+      notes: x.one_liner || '',
       domain,
-      apollo: {
-        id: o.id || null,
-        employees: finite(o.estimated_num_employees),
-        // Percent change in total headcount over the window, e.g. 24.6 = +24.6%.
-        growth6: finite(o.organization_headcount_six_month_growth),
-        growth12: finite(o.organization_headcount_twelve_month_growth),
-        latestFundingDate: o.latest_funding_round_date || (events[0] && events[0].date) || null,
-        latestFundingStage: o.latest_funding_stage || (events[0] && events[0].type) || null,
-        totalFunding: finite(o.total_funding),
-        websiteUrl: o.website_url || (domain ? `https://${domain}` : ''),
-        linkedinUrl: o.linkedin_url || '',
-        keywords: (o.keywords || []).slice(0, 8),
-        enriched: o.enriched !== false,
+      yc: {
+        id: x.id,
+        slug: x.slug || '',
+        teamSize: finite(x.team_size),
+        batch: x.batch || '',
+        batchDate: ycBatchDate(x.batch),
+        stage: x.stage || '',
+        isHiring: x.isHiring === true,
+        website: x.website || '',
+        url: x.url || (x.slug ? `https://www.ycombinator.com/companies/${x.slug}` : ''),
+        location: x.all_locations || '',
       },
     };
+  }
+
+  // Active US companies from the tag lists, deduplicated, with a website and a team of minTeam..maxTeam people.
+  function ycCandidates(lists, opts) {
+    const o = { minTeam: 1, maxTeam: 500, region: 'United States of America', ...opts };
+    const byId = new Map();
+    for (const list of lists) for (const x of list || []) if (x && x.id != null && !byId.has(x.id)) byId.set(x.id, x);
+    const seen = new Set();
+    const out = [];
+    for (const x of byId.values()) {
+      const size = finite(x.team_size);
+      if (x.status !== 'Active' || !size || size < o.minTeam || size > o.maxTeam) continue;
+      if (!(x.regions || []).includes(o.region)) continue;
+      const c = companyFromYc(x);
+      if (!c.domain || seen.has(c.domain)) continue;
+      seen.add(c.domain);
+      out.push(c);
+    }
+    return out;
   }
 
   // Login guesses for a company's GitHub org: domain label, then the name squashed and hyphenated.
@@ -783,7 +808,11 @@ function detectVersions(filename, text) {
     latestFromDepsDev,
     summarizeDependencies,
     hostOf,
-    companyFromApollo,
+    YC_API,
+    YC_TAGS,
+    ycBatchDate,
+    companyFromYc,
+    ycCandidates,
     orgCandidates,
     matchGithubOrg,
     JOB_BOARDS,

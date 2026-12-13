@@ -34,37 +34,30 @@
       <div class="panel-head">
         <h2 id="input-title"><span class="step">1</span>Companies</h2>
       </div>
-      <p class="hint">Scan finds US companies tagged AI, machine learning, LLM or AI-native with 1–500 employees in Apollo, then checks each one's public GitHub org, job board and AI coding tools, and scores it. Apollo is called through your Cloudflare Worker, which holds the API key (see README).</p>
+      <p class="hint">Scan reads the <a href="https://www.ycombinator.com/companies" target="_blank" rel="noopener">YC company directory</a> (through the public <a href="https://github.com/yc-oss/api" target="_blank" rel="noopener">yc-oss</a> mirror), keeps active US companies tagged AI, machine learning or generative AI with up to 500 people, ranks them on YC data, then checks the top ones' public GitHub org, job board and AI coding tools and scores them. Free, no key needed.</p>
       <div class="input-grid scan-grid">
-        <label class="field field-wide">
-          <span>Worker URL</span>
-          <input type="url" id="worker-url" spellcheck="false" placeholder="https://territory-planner-apollo.&lt;you&gt;.workers.dev">
-        </label>
         <label class="field">
-          <span>Access code</span>
-          <input type="password" id="access-code" autocomplete="off" spellcheck="false">
-        </label>
-        <label class="field">
-          <span>Companies</span>
+          <span>Companies to check</span>
           <select id="scan-limit">
-            <option value="10">10 (about 11 Apollo credits)</option>
-            <option value="25" selected>25 (about 26 credits)</option>
-            <option value="50">50 (about 51 credits)</option>
+            <option value="10">10</option>
+            <option value="25" selected>25</option>
+            <option value="50">50</option>
           </select>
         </label>
         <label class="field">
-          <span>Min. 12-month headcount growth</span>
-          <select id="min-growth">
-            <option value="0">Any</option>
-            <option value="10" selected>10%</option>
-            <option value="20">20%</option>
-            <option value="40">40%</option>
+          <span>Min. team size</span>
+          <select id="min-team">
+            <option value="1">Any</option>
+            <option value="5">5 people</option>
+            <option value="10" selected>10 people</option>
+            <option value="20">20 people</option>
+            <option value="50">50 people</option>
           </select>
         </label>
       </div>
       <div class="row-actions scan-actions">
         <button type="button" id="scan" class="btn btn-primary">Scan</button>
-        <span class="hint" id="scan-note">Apollo results are saved in this browser for 7 days, so the same Scan again uses no credits.</span>
+        <span class="hint" id="scan-note">The directory is saved in this browser for 24 hours.</span>
       </div>
       <div id="scan-status" class="status-box" role="status" aria-live="polite"></div>
 

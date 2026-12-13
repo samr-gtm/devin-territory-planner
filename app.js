@@ -12,15 +12,14 @@
   // Fetched results (never the token) are kept in this browser for this long, so re-runs and reloads skip the API.
   const RESULTS_CACHE_KEY = 'territory-planner:results';
   const RESULTS_CACHE_HOURS = 24;
-  // Apollo results from Scan (companies, not the access code) are reused for this long, so a repeat Scan costs no credits.
+  // The YC directory lists from Scan are reused for this long (the mirror refreshes daily).
   const DISCOVERY_CACHE_KEY = 'territory-planner:discovery';
-  const DISCOVERY_CACHE_DAYS = 7;
-  const WORKER_URL_KEY = 'territory-planner:worker-url';
+  const DISCOVERY_CACHE_HOURS = 24;
   const AI_TOOLS = S.SCORING_CONFIG.aiCodingTools;
   const $ = (id) => document.getElementById(id);
 
   const els = {
-    workerUrl: $('worker-url'), accessCode: $('access-code'), scanLimit: $('scan-limit'), minGrowth: $('min-growth'), scan: $('scan'), scanStatus: $('scan-status'),
+    scanLimit: $('scan-limit'), minTeam: $('min-team'), scan: $('scan'), scanStatus: $('scan-status'),
     csvFallback: $('csv-fallback'), file: $('csv-file'), text: $('csv-text'), sample: $('load-sample'), parse: $('parse-status'),
     token: $('token'), rate: $('rate-status'), fetch: $('fetch'), stop: $('stop'), clearCache: $('clear-cache'), exportBtn: $('export'),
     banner: $('banner'), summary: $('summary'), table: $('results'),
@@ -33,7 +32,7 @@
     sort: { key: 'tier', dir: 'asc' },
     expanded: new Set(),
     running: false,
-    // True while Scan waits on Apollo, so a second click can't send another paid request.
+    // True while Scan downloads the YC directory, so a second click doesn't start another Scan.
     discovering: false,
     controller: null,
     rate: {},
@@ -361,7 +360,7 @@
     return result;
   }
 
-  // GitHub signals for a company with no matching org: all neutral, so it is scored on Apollo and job-board signals alone.
+  // GitHub signals for a company with no matching org: all neutral, so it is scored on YC and job-board signals alone.
   function noGithubSignals(input) {
     return {
       login: null, noGithub: `No public GitHub org with ${input.domain} as its website`,
@@ -530,49 +529,46 @@
     try { return Boolean(localStorage.getItem(DISCOVERY_CACHE_KEY)); } catch (e) { return false; }
   }
 
-  function loadDiscovery(params) {
+  // The YC companies kept by Scan, saved compactly so a repeat Scan within a day downloads nothing.
+  function loadDiscovery() {
     try {
       const d = JSON.parse(localStorage.getItem(DISCOVERY_CACHE_KEY) || 'null');
-      if (!d || d.params.limit !== params.limit || d.params.minGrowthPct !== params.minGrowthPct || d.params.worker !== params.worker) return null;
-      if (!(Date.now() - d.fetchedAt < DISCOVERY_CACHE_DAYS * 86400e3) || !Array.isArray(d.companies)) return null;
+      if (!d || !(Date.now() - d.fetchedAt < DISCOVERY_CACHE_HOURS * 3600e3) || !Array.isArray(d.companies)) return null;
       return d;
     } catch (e) {
       return null;
     }
   }
 
-  // Scan: Apollo discovery + enrichment through the Worker, then the usual per-account fetch and scoring.
+  async function downloadYc() {
+    const lists = await Promise.all(L.YC_TAGS.map(async (tag) => {
+      let res;
+      try { res = await fetch(`${L.YC_API}${tag}.json`); } catch (e) { throw new Error('Could not reach the YC directory (yc-oss.github.io). Check your connection and Scan again.'); }
+      if (res.status === 404) return [];
+      if (!res.ok) throw new Error(`YC directory error (${res.status}) for tag "${tag}". Try again later.`);
+      return res.json();
+    }));
+    // Keep only fields Scan uses: the full lists are several MB.
+    const keep = ['id', 'name', 'slug', 'website', 'one_liner', 'team_size', 'batch', 'stage', 'status', 'isHiring', 'regions', 'all_locations', 'url'];
+    const companies = L.ycCandidates(lists, { minTeam: 1 }).map((c) => c.yc.id);
+    const byId = new Map();
+    lists.forEach((list) => (list || []).forEach((x) => { if (companies.includes(x.id) && !byId.has(x.id)) byId.set(x.id, Object.fromEntries(keep.map((k) => [k, x[k]]))); }));
+    return { fetchedAt: Date.now(), companies: [...byId.values()] };
+  }
+
+  // Scan: YC directory -> active US AI companies -> ranked by the score on YC data alone -> the top N get the full GitHub and job-board fetch.
   async function scan() {
     if (state.running || state.discovering) return;
-    const worker = els.workerUrl.value.trim().replace(/\/+$/, '');
-    if (!/^https:\/\/|^http:\/\/localhost[:/]/.test(worker)) {
-      scanStatus('Enter your Cloudflare Worker URL (https://…). The README explains how to deploy it with your Apollo key.', true);
-      els.workerUrl.focus();
-      return;
-    }
-    try { localStorage.setItem(WORKER_URL_KEY, worker); } catch (e) { /* storage disabled */ }
-    const params = { limit: Number(els.scanLimit.value), minGrowthPct: Number(els.minGrowth.value) || 0, worker };
-    let data = loadDiscovery(params);
+    const limit = Number(els.scanLimit.value);
+    const minTeam = Number(els.minTeam.value) || 1;
+    let data = loadDiscovery();
     const cached = Boolean(data);
     if (!data) {
       state.discovering = true;
       updateControls();
-      scanStatus('Searching Apollo for AI companies (1–500 employees, US)…');
-      const headers = { 'content-type': 'application/json' };
-      const code = els.accessCode.value.trim();
-      if (code) headers['x-access-code'] = code;
+      scanStatus('Downloading the YC directory…');
       try {
-        let res;
-        try {
-          res = await fetch(`${worker}/discover`, { method: 'POST', headers, body: JSON.stringify({ limit: params.limit, minGrowthPct: params.minGrowthPct }) });
-        } catch (e) {
-          throw new Error(`Could not reach the Worker at ${worker}. Check the URL and that this site's origin is in its ALLOWED_ORIGINS.`);
-        }
-        const body = await res.json().catch(() => ({}));
-        if (res.status === 401) throw new Error('The Worker rejected the access code.');
-        if (res.status === 429) throw new Error('Apollo rate limit reached. Wait a minute and Scan again.');
-        if (!res.ok) throw new Error(`Worker error (${res.status}): ${body.error || res.statusText}`);
-        data = { params, fetchedAt: Date.now(), companies: body.companies || [], credits: body.credits, total: body.pagination ? body.pagination.total_entries : null };
+        data = await downloadYc();
         try { localStorage.setItem(DISCOVERY_CACHE_KEY, JSON.stringify(data)); } catch (e) { /* storage full or disabled */ }
       } catch (e) {
         scanStatus(e.message, true);
@@ -582,13 +578,15 @@
         updateControls();
       }
     }
-    const seen = new Set();
-    const companies = data.companies.map(L.companyFromApollo).filter((c) => c.domain && !seen.has(c.domain) && seen.add(c.domain));
-    const skipped = data.companies.length - companies.length;
+    const matches = L.ycCandidates([data.companies], { minTeam });
+    const now = Date.now();
+    const pre = (c) => S.scoreAccount(c, noGithubSignals(c), undefined, now);
+    const ranked = matches.map((c) => ({ c, s: pre(c) }))
+      .sort((a, b) => a.s.tier - b.s.tier || b.s.combined - a.s.combined || (b.c.yc.teamSize || 0) - (a.c.yc.teamSize || 0));
+    const companies = ranked.slice(0, limit).map((x) => x.c);
     const n = companies.length;
-    scanStatus(`${n} compan${n === 1 ? 'y' : 'ies'} found${data.total ? ` of ${data.total.toLocaleString()} matches` : ''}`
-      + `${cached ? `, saved ${ago(data.fetchedAt)} (no Apollo credits used; Clear cache to search again)` : data.credits ? `, about ${data.credits} Apollo credits used` : ''}`
-      + `${skipped ? `. ${skipped} without a website or duplicated were skipped` : ''}.`
+    scanStatus(`${num(matches.length)} active US AI companies in the YC directory with ${minTeam}–500 people${cached ? ` (downloaded ${ago(data.fetchedAt)})` : ''}. `
+      + `Checking GitHub and job boards for the top ${n} by score on YC data.`
       + `${n && !els.token.value.trim() ? ' Add a GitHub token below: each company takes about 10 GitHub requests and the free limit is 60 per hour.' : ''}`);
     els.csvFallback.open = false;
     setRows(companies);
@@ -599,7 +597,6 @@
   }
 
   els.scan.addEventListener('click', scan);
-  try { els.workerUrl.value = localStorage.getItem(WORKER_URL_KEY) || ''; } catch (e) { /* storage disabled */ }
 
   function setRowsFromText(text) {
     const parsed = L.parseCompanies(text);
@@ -783,12 +780,12 @@
       },
     },
     {
-      key: 'growth', label: 'Headcount growth (12m)', num: true, value: (row) => growth12(row),
+      key: 'teamSize', label: 'Team size', num: true, value: (row) => (row.input.yc ? row.input.yc.teamSize : null),
       cell: (row) => {
-        const g = growth12(row);
-        if (g === null) return text('');
-        const s = text(`${g > 0 ? '+' : ''}${Math.round(g)}%`);
-        if (row.input.apollo.employees) s.title = `About ${num(row.input.apollo.employees)} employees (Apollo)`;
+        const y = row.input.yc;
+        if (!y) return text('');
+        const s = text(num(y.teamSize));
+        s.title = [y.stage && `${y.stage} stage`, y.location, y.isHiring && 'Hiring on YC'].filter(Boolean).join(' · ');
         return s;
       },
     },
@@ -804,12 +801,17 @@
       },
     },
     {
-      key: 'lastRound', label: 'Last round', value: (row) => (row.input.apollo && Date.parse(row.input.apollo.latestFundingDate)) || null,
+      key: 'ycBatch', label: 'YC batch', value: (row) => (row.input.yc && Date.parse(row.input.yc.batchDate)) || null,
       cell: (row) => {
-        const a = row.input.apollo;
-        const at = a && Date.parse(a.latestFundingDate);
-        if (!at) return text('');
-        return text(`${a.latestFundingStage || 'Round'} · ${new Date(at).toLocaleDateString([], { month: 'short', year: 'numeric' })}`);
+        const y = row.input.yc;
+        if (!y || !y.batch) return text('');
+        if (!y.url) return text(y.batch);
+        const a = document.createElement('a');
+        a.href = y.url;
+        a.target = '_blank';
+        a.rel = 'noopener';
+        a.textContent = y.batch;
+        return a;
       },
     },
     {
@@ -876,12 +878,6 @@
     },
     { key: 'notes', label: 'Notes', cls: 'notes', value: (row) => row.input.notes, cell: (row) => text(row.input.notes) },
   ];
-
-  function growth12(row) {
-    const a = row.input.apollo;
-    if (!a) return null;
-    return typeof a.growth12 === 'number' ? a.growth12 : typeof a.growth6 === 'number' ? a.growth6 * 2 : null;
-  }
 
   function text(v) { const s = document.createElement('span'); s.textContent = v === null || v === undefined ? '' : String(v); return s; }
   function muted(v) { const s = text(v); s.className = 'muted'; return s; }
@@ -1067,7 +1063,7 @@
   function exportCSV() {
     updateScores();
     const header = ['company', 'github_org', 'tier', 'fit', 'timing', 'play', 'pitch', 'tech_debt_score', 'outreach_draft',
-      'domain', 'employees', 'headcount_growth_12m_pct', 'open_eng_roles', 'job_board', 'latest_funding_stage', 'latest_funding_date', 'ai_coding_tools', 'existing_devin_user',
+      'domain', 'team_size', 'yc_batch', 'yc_stage', 'yc_hiring', 'open_eng_roles', 'job_board', 'ai_coding_tools', 'existing_devin_user',
       'eng_headcount', 'hiring_engineers', 'recent_funding', 'public_repos',
       'active_repos_90d', 'open_issues', 'open_issues_note', 'outdated_deps_share', 'deps_checked', 'eol_findings', 'stars', 'top_languages', 'languages_method', 'status', 'notes'];
     header.push('fit_reasons', 'timing_reasons');
@@ -1077,14 +1073,14 @@
       .map((x) => `${x.group} +${x.points.toFixed(1)}: ${x.detail}`).join('; ');
     const lines = [header].concat(state.rows.filter((row) => row.score).sort(byTier).map((row) => {
       const res = r(row);
+      const y = row.input.yc || {};
       return [
         row.input.company, res.login || row.input.github_org,
         row.score ? row.score.tier : '', row.score ? row.score.fit : '', row.score ? row.score.timing : '',
         row.score ? row.score.play : '', row.score ? row.score.pitch : '',
         row.score.techDebtScore, row.score.outreachDraft,
-        row.input.domain || '', row.input.apollo ? row.input.apollo.employees : '', growth12(row) ?? '',
+        row.input.domain || '', y.teamSize ?? '', y.batch || '', y.stage || '', row.input.yc ? (y.isHiring ? 'Y' : 'N') : '',
         res.jobs && !res.jobs.error ? res.jobs.engineering : '', res.jobs && !res.jobs.error ? `${res.jobs.source}:${res.jobs.slug}` : '',
-        row.input.apollo ? row.input.apollo.latestFundingStage || '' : '', row.input.apollo && row.input.apollo.latestFundingDate ? row.input.apollo.latestFundingDate.slice(0, 10) : '',
         row.score.aiTools.join('; '), row.score.existingDevinUser ? 'Y' : '',
         row.input.eng_headcount, row.input.hiring_engineers, row.input.recent_funding,
         res.publicRepos, res.activeRepos, res.openIssues, res.openIssuesIncomplete ? 'partial_search_result' : res.openIssuesIncludePrs ? 'includes_prs' : '',

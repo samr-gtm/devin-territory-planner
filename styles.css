@@ -89,7 +89,7 @@ input:focus-visible, button:focus-visible, .btn:focus-visible, th button:focus-v
 .btn-primary:hover:not(:disabled) { background: var(--primary-action); border-color: var(--primary-action); filter: brightness(0.94); }
 
 .status-box:empty { display: none; }
-.scan-grid { grid-template-columns: minmax(0, 2fr) repeat(3, minmax(0, 1fr)); }
+.scan-grid { grid-template-columns: repeat(2, minmax(0, 220px)); }
 .scan-actions { align-items: center; gap: 12px; }
 .scan-actions .btn-primary { padding: 9px 22px; font-size: 14px; }
 .scan-actions .hint { margin: 0; }

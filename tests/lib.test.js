@@ -281,22 +281,33 @@ test('restoreResults keeps fresh saved results, revives dates and drops stale or
 
 const SCORING = require('../scoring.js').SCORING_CONFIG;
 
-test('companyFromApollo maps search + enrichment fields to a planner row', () => {
-  const c = L.companyFromApollo({
-    id: '5e66b6381e05b4008c8331b8', name: 'Acme AI', website_url: 'http://www.acme.ai', primary_domain: 'acme.ai',
-    estimated_num_employees: 140, departmental_head_count: { engineering: 55, sales: 10 },
-    organization_headcount_six_month_growth: 12.3, organization_headcount_twelve_month_growth: 24.6,
-    latest_funding_stage: 'Series B', funding_events: [{ date: '2026-03-01T00:00:00.000+00:00', type: 'Series B' }, { date: '2024-01-01', type: 'Seed' }],
-    city: 'San Francisco', state: 'California',
-  });
+const yc = (o) => ({ id: 1, name: 'Acme AI', website: 'https://www.acme.ai/', team_size: 40, batch: 'Summer 2024', stage: 'Early', status: 'Active', isHiring: true, regions: ['United States of America', 'America / Canada'], slug: 'acme-ai', one_liner: 'Agents for X', ...o });
+
+test('ycBatchDate maps a batch to its Demo Day month', () => {
+  assert.strictEqual(L.ycBatchDate('Summer 2024'), '2024-09-01T00:00:00.000Z');
+  assert.strictEqual(L.ycBatchDate('winter 2026'), '2026-03-01T00:00:00.000Z');
+  assert.strictEqual(L.ycBatchDate('Fall 2025'), '2025-12-01T00:00:00.000Z');
+  assert.strictEqual(L.ycBatchDate('IK12'), null);
+  assert.strictEqual(L.ycBatchDate(undefined), null);
+});
+
+test('companyFromYc maps a directory entry to a planner row', () => {
+  const c = L.companyFromYc(yc({}));
   assert.strictEqual(c.company, 'Acme AI');
   assert.strictEqual(c.github_org, '');
-  assert.strictEqual(c.eng_headcount, 55);
   assert.strictEqual(c.domain, 'acme.ai');
-  assert.strictEqual(c.apollo.growth12, 24.6);
-  assert.strictEqual(c.apollo.latestFundingDate, '2026-03-01T00:00:00.000+00:00');
-  assert.strictEqual(c.apollo.latestFundingStage, 'Series B');
-  assert.strictEqual(L.companyFromApollo({ name: 'X', departmental_head_count: { engineering: 0 } }).eng_headcount, null);
+  assert.strictEqual(c.notes, 'Agents for X');
+  assert.deepStrictEqual([c.yc.teamSize, c.yc.batch, c.yc.isHiring, c.yc.url], [40, 'Summer 2024', true, 'https://www.ycombinator.com/companies/acme-ai']);
+});
+
+test('ycCandidates keeps active US companies in the team-size range, deduplicated', () => {
+  const lists = [
+    [yc({}), yc({ id: 2, name: 'Tiny', website: 'tiny.ai', team_size: 3 }), yc({ id: 3, name: 'Gone', website: 'gone.ai', status: 'Inactive' })],
+    [yc({}), yc({ id: 4, name: 'Big', website: 'big.ai', team_size: 900 }), yc({ id: 5, name: 'EU', website: 'eu.ai', regions: ['Europe'] }),
+      yc({ id: 6, name: 'No site', website: '' }), yc({ id: 7, name: 'Acme dupe', website: 'acme.ai' }), yc({ id: 8, name: 'Unknown size', website: 'u.ai', team_size: null })],
+  ];
+  assert.deepStrictEqual(L.ycCandidates(lists, { minTeam: 10 }).map((c) => c.company), ['Acme AI']);
+  assert.deepStrictEqual(L.ycCandidates(lists, {}).map((c) => c.company), ['Acme AI', 'Tiny']);
 });
 
 test('GitHub org match needs the org website on the company domain', () => {
