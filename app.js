@@ -174,7 +174,15 @@
     const since = new Date(Date.now() - 365 * 86400000).toISOString().slice(0, 10);
     const q = `${qualifier}:${profile.login} is:pr is:public created:>=${since} ${bots.map((b) => `author:app/${b}`).join(' ')}`;
     const data = await search(`${API}/search/issues?q=${encodeURIComponent(q)}&per_page=100`, token, signal, progress);
-    return L.countBotPrs(data.items, data.total_count, AI_TOOLS);
+    const counts = L.countBotPrs(data.items, data.total_count, AI_TOOLS);
+    // Per-tool counts come from the first 100 PRs; past that, count Devin separately so an existing customer is never missed.
+    const devin = AI_TOOLS.find((t) => t.tool === 'Devin');
+    if (data.total_count > (data.items || []).length && devin && devin.bots.length && !counts.byTool.Devin) {
+      const dq = `${qualifier}:${profile.login} is:pr is:public created:>=${since} ${devin.bots.map((b) => `author:app/${b}`).join(' ')}`;
+      const d = await search(`${API}/search/issues?q=${encodeURIComponent(dq)}&per_page=1`, token, signal, progress);
+      if (d.total_count) counts.byTool.Devin = d.total_count;
+    }
+    return counts;
   }
 
   async function search(url, token, signal, progress) {
