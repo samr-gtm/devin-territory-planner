@@ -518,6 +518,10 @@
     els.scanStatus.append(p);
   }
 
+  function hasDiscovery() {
+    try { return Boolean(localStorage.getItem(DISCOVERY_CACHE_KEY)); } catch (e) { return false; }
+  }
+
   function loadDiscovery(params) {
     try {
       const d = JSON.parse(localStorage.getItem(DISCOVERY_CACHE_KEY) || 'null');
@@ -1044,7 +1048,7 @@
     else if (pending && state.rows.every((r) => !needsFetch(r, token) || r.status === 'done')) els.fetch.textContent = 'Fetch exact languages';
     else els.fetch.textContent = 'Fetch GitHub signals';
     els.stop.hidden = !state.running;
-    els.clearCache.disabled = state.running || !state.cache.size;
+    els.clearCache.disabled = state.running || (!state.cache.size && !hasDiscovery());
     els.exportBtn.disabled = state.running || !state.rows.some((r) => r.result);
     els.sample.disabled = state.running;
     els.scan.disabled = state.running || state.discovering;
