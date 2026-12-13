@@ -27,17 +27,17 @@ One click runs discovery, enrichment and scoring:
 
 ### Set up the Worker
 
-Apollo doesn't accept calls from a browser page, and a key in page code would be public, so the key lives in a Cloudflare Worker ([`worker/worker.js`](worker/worker.js)). It only exposes `POST /discover` and `POST /jobs`, only answers the origins in `ALLOWED_ORIGINS`, and returns a trimmed set of company fields.
+Apollo doesn't accept calls from a browser page, and a key in page code would be public, so the key lives in a Cloudflare Worker ([`worker/worker.js`](worker/worker.js)). It only exposes `POST /discover` and `POST /jobs`, only answers the origins in `ALLOWED_ORIGINS` and callers with the `ACCESS_CODE`, and returns a trimmed set of company fields. The Worker refuses to run until both secrets are set.
 
 ```bash
 cd worker
 npx wrangler login
 npx wrangler secret put APOLLO_API_KEY      # an Apollo API key with search + enrichment access
-npx wrangler secret put ACCESS_CODE         # optional: callers must send this code, so a found Worker URL can't spend your credits
+npx wrangler secret put ACCESS_CODE         # required: callers must send this code, so a found Worker URL can't spend your credits
 npx wrangler deploy                          # prints https://territory-planner-apollo.<you>.workers.dev
 ```
 
-Edit `ALLOWED_ORIGINS` in [`worker/wrangler.toml`](worker/wrangler.toml) if you serve the planner from somewhere other than GitHub Pages or `http://localhost:8080`. Then paste the Worker URL (and the access code, if set) into the planner. The URL is remembered in the browser; the access code is not.
+Edit `ALLOWED_ORIGINS` in [`worker/wrangler.toml`](worker/wrangler.toml) if you serve the planner from somewhere other than GitHub Pages or `http://localhost:8080`. Then paste the Worker URL and the access code into the planner. The URL is remembered in the browser; the access code is not.
 
 ### CSV fallback
 

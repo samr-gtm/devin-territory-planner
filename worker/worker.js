@@ -2,7 +2,8 @@
  * Cloudflare Worker that holds the Apollo API key for the territory planner's Scan button.
  * The static site can't call Apollo itself: Apollo doesn't allow browser (CORS) calls, and a key in page code is public.
  *
- * Secrets (wrangler secret put): APOLLO_API_KEY (required); ACCESS_CODE (optional, callers send it as x-access-code).
+ * Secrets (wrangler secret put): APOLLO_API_KEY and ACCESS_CODE (both required; callers send the code as x-access-code).
+ * The origin check only stops other websites; the access code is what stops direct callers from spending Apollo credits.
  * Vars (wrangler.toml): ALLOWED_ORIGINS, comma-separated.
  *
  * POST /discover { limit, page, keywords, employees, locations, minGrowthPct } -> { companies, pagination, credits }
@@ -37,7 +38,8 @@ export default {
     if (origin && !allowed.includes(origin)) return json(403, { error: `Origin ${origin} is not in ALLOWED_ORIGINS` });
     if (request.method !== 'POST') return json(405, { error: 'Use POST' });
     if (!env.APOLLO_API_KEY) return json(500, { error: 'APOLLO_API_KEY is not set on the Worker' });
-    if (env.ACCESS_CODE && request.headers.get('x-access-code') !== env.ACCESS_CODE) return json(401, { error: 'Wrong or missing access code' });
+    if (!env.ACCESS_CODE) return json(500, { error: 'ACCESS_CODE is not set on the Worker' });
+    if (request.headers.get('x-access-code') !== env.ACCESS_CODE) return json(401, { error: 'Wrong or missing access code' });
 
     let body = {};
     try { body = await request.json(); } catch (e) { /* empty body: use defaults */ }

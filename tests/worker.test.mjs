@@ -3,9 +3,9 @@ import assert from 'node:assert';
 import worker from '../worker/worker.js';
 
 const ORIGIN = 'https://samr-gtm.github.io';
-const env = { APOLLO_API_KEY: 'test-key', ALLOWED_ORIGINS: `${ORIGIN},http://localhost:8080` };
+const env = { APOLLO_API_KEY: 'test-key', ACCESS_CODE: 'letmein', ALLOWED_ORIGINS: `${ORIGIN},http://localhost:8080` };
 const call = (path, { origin = ORIGIN, body = {}, headers = {}, method = 'POST' } = {}, e = env) => worker.fetch(new Request(`https://w.example${path}`, {
-  method, headers: { origin, 'content-type': 'application/json', ...headers }, body: method === 'POST' ? JSON.stringify(body) : undefined,
+  method, headers: { origin, 'content-type': 'application/json', 'x-access-code': 'letmein', ...headers }, body: method === 'POST' ? JSON.stringify(body) : undefined,
 }), e);
 
 function mockApollo(handler) {
@@ -23,12 +23,13 @@ test('worker rejects other origins and answers CORS preflight for allowed ones',
   assert.strictEqual(pre.headers.get('access-control-allow-origin'), ORIGIN);
 });
 
-test('worker requires the access code when one is set and never echoes the key', async () => {
-  const res = await call('/discover', {}, { ...env, ACCESS_CODE: 'letmein' });
+test('worker requires the access code and never echoes the key', async () => {
+  const res = await call('/discover', { headers: { 'x-access-code': 'wrong' } });
   assert.strictEqual(res.status, 401);
   assert.ok(!(await res.text()).includes('test-key'));
-  const missing = await call('/discover', {}, { ALLOWED_ORIGINS: ORIGIN });
-  assert.strictEqual(missing.status, 500);
+  // Without ACCESS_CODE configured the Worker refuses to run rather than serving anyone who finds the URL.
+  assert.strictEqual((await call('/discover', {}, { ...env, ACCESS_CODE: '' })).status, 500);
+  assert.strictEqual((await call('/discover', {}, { ALLOWED_ORIGINS: ORIGIN })).status, 500);
 });
 
 test('discover sends the AI / 1-500 / US filters, enriches by domain and counts credits', async () => {
