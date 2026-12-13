@@ -79,21 +79,36 @@ const SCORING_CONFIG = {
   aiCodingTools: [
     { tool: 'Claude Code', files: ['CLAUDE.md', '.claude/settings.json'], bots: ['claude'], pattern: '\\bClaude Code\\b' },
     { tool: 'Cursor', files: ['.cursorrules', '.cursor/mcp.json'], bots: ['cursor'], pattern: '\\bCursor\\b' },
-    { tool: 'GitHub Copilot', files: ['.github/copilot-instructions.md'], bots: ['copilot-swe-agent'], pattern: '\\bCopilot\\b' },
+    // "Copilot" alone would match the many startups selling an "AI copilot", so job posts must say GitHub Copilot.
+    { tool: 'GitHub Copilot', files: ['.github/copilot-instructions.md'], bots: ['copilot-swe-agent'], pattern: '\\bGitHub Copilot\\b' },
     { tool: 'Codex', files: ['AGENTS.md'], bots: ['chatgpt-codex-connector'], pattern: '\\bCodex\\b' },
     { tool: 'Windsurf', files: ['.windsurfrules'], bots: [], pattern: '\\bWindsurf\\b' },
     { tool: 'Gemini', files: ['GEMINI.md'], bots: ['google-labs-jules'], pattern: '\\bGemini CLI\\b|\\bJules\\b' },
     { tool: 'Aider', files: ['.aider.conf.yml'], bots: [], pattern: '\\bAider\\b' },
     // Accounts with Devin PRs are flagged as existing Devin users (expansion, not net-new).
-    { tool: 'Devin', files: [], bots: ['devin-ai-integration'], pattern: '\\bDevin (?:AI|by Cognition)\\b' },
+    // Devin is also a first name, so a job post counts only when it says Devin AI / by Cognition or lists Devin next to another tool.
+    { tool: 'Devin', files: [], bots: ['devin-ai-integration'], pattern: '\\bDevin (?:AI|by Cognition)\\b|(?:Cursor|Copilot|Claude Code|Windsurf|Codex)[^.]{0,40}\\bDevin\\b|\\bDevin\\b[^.]{0,40}(?:Cursor|Copilot|Claude Code|Windsurf|Codex)' },
+    // Job posts that ask for AI coding tools without naming one.
+    { tool: 'AI coding tools', files: [], bots: [], pattern: '\\bAI(?:-powered)? (?:coding|code|pair[- ]programming|developer) (?:tools?|assistants?|agents?)\\b' },
   ],
+
+  // Engineering job titles that show a team investing in how it builds software. Matched against the title only.
+  hiringFocus: [
+    { focus: 'Developer productivity', pattern: '\\b(?:developer|engineering) (?:productivity|efficiency|velocity|tools|tooling)\\b' },
+    { focus: 'Platform engineering', pattern: '\\bplatform\\b' },
+    { focus: 'DevEx', pattern: '\\bDevEx\\b|\\bdeveloper experience\\b' },
+    { focus: 'AI enablement', pattern: '\\bAI (?:enablement|adoption|transformation|productivity)\\b' },
+  ],
+  // Job posts count as "new" when posted within this many days.
+  newRoleDays: 30,
 
   // Timing (0-10): is there a reason to reach out now?
   timing: {
     // hiring_engineers = Y in the CSV earns full points. Otherwise, open engineering roles on the company's public job board
     // (Greenhouse, Lever, Ashby): for Scan (YC) rows, YC's hiring flag earns ycHiringFlag and roles ÷ team size earn the rest
     // (full at fullAtRolesPerPerson); for CSV rows, roles ÷ eng_headcount (full at fullAtRolesPerEngineer), or the count when headcount is blank.
-    hiring: { points: 3, ycHiringFlag: 1, fullAtRolesPerPerson: 0.15, fullAtRolesPerEngineer: 0.15, fullAtRoles: 10 },
+    // focusRoles: added (within the 3) when an engineering role matches hiringFocus (developer productivity, platform, DevEx, AI enablement).
+    hiring: { points: 3, ycHiringFlag: 1, fullAtRolesPerPerson: 0.15, fullAtRolesPerEngineer: 0.15, fullAtRoles: 10, focusRoles: 0.5 },
     // Scan (YC) rows: the batch's Demo Day stands in for the seed round. Full points within fullWithinMonths, fading to 0 at zeroAfterMonths.
     // recent_funding = Y earns full points.
     funding: { points: 3, fullWithinMonths: 12, zeroAfterMonths: 36 },
@@ -358,6 +373,11 @@ const SCORING_CONFIG = {
 
   const MONTH_MS = 30.44 * 86400000;
 
+  // ", 3 posted in the last 30 days" when the board gives posting dates.
+  function newRoles(jobs) {
+    return jobs.datedEngineering ? `, ${fmt(jobs.recentEngineering)} posted in the last ${jobs.newRoleDays || 30} days` : '';
+  }
+
   function scoreTiming(input, result, cfg, reasons, now) {
     const t = cfg.timing;
     const yc = input.yc || {};
@@ -378,7 +398,7 @@ const SCORING_CONFIG = {
         facts.engRoles = jobs.engineering;
         const eg = jobs.examples.length ? `, e.g. ${jobs.examples.slice(0, 2).join('; ')}` : '';
         hiring += add('Hiring', rolesMax * linear(jobs.engineering / yc.teamSize, H.fullAtRolesPerPerson), rolesMax,
-          `${plural(jobs.engineering, 'open engineering role')} on ${jobs.source} for a team of ${fmt(yc.teamSize)}, ${fmt((jobs.engineering / yc.teamSize) * 100)} per 100 people (full at ${fmt(H.fullAtRolesPerPerson * 100)})${eg}`);
+          `${plural(jobs.engineering, 'open engineering role')}${newRoles(jobs)} on ${jobs.source} for a team of ${fmt(yc.teamSize)}, ${fmt((jobs.engineering / yc.teamSize) * 100)} per 100 people (full at ${fmt(H.fullAtRolesPerPerson * 100)})${eg}`);
       } else {
         add('Hiring', 0, rolesMax, jobs && jobs.error ? `job board could not be checked (${jobs.error})` : 'no public Greenhouse, Lever or Ashby job board found');
       }
@@ -389,11 +409,27 @@ const SCORING_CONFIG = {
       facts.engRoles = jobs.engineering;
       const eg = jobs.examples.length ? `, e.g. ${jobs.examples.slice(0, 2).join('; ')}` : '';
       hiring = add('Hiring', H.points * value, H.points, hc
-        ? `${plural(jobs.engineering, 'open engineering role')} on ${jobs.source} for ${fmt(hc)} engineers, ${fmt((jobs.engineering / hc) * 100)} per 100 (full at ${fmt(H.fullAtRolesPerEngineer * 100)})${eg}`
-        : `${plural(jobs.engineering, 'open engineering role')} on ${jobs.source} (full at ${H.fullAtRoles}; engineering headcount unknown)${eg}`);
+        ? `${plural(jobs.engineering, 'open engineering role')}${newRoles(jobs)} on ${jobs.source} for ${fmt(hc)} engineers, ${fmt((jobs.engineering / hc) * 100)} per 100 (full at ${fmt(H.fullAtRolesPerEngineer * 100)})${eg}`
+        : `${plural(jobs.engineering, 'open engineering role')}${newRoles(jobs)} on ${jobs.source} (full at ${H.fullAtRoles}; engineering headcount unknown)${eg}`);
     } else {
       add('Hiring', 0, H.points, `hiring_engineers ${input.hiring_engineers ? '= N' : 'blank'}`);
       if (input.domain) note('Hiring', jobs && jobs.error ? `job board could not be checked (${jobs.error})` : 'no public Greenhouse, Lever or Ashby job board found');
+    }
+
+    if (jobs && !jobs.error) {
+      const focus = jobs.focusRoles || [];
+      if (focus.length) {
+        facts.focusRoles = focus;
+        const kinds = [...new Set(focus.map((f) => f.focus))];
+        const before = hiring;
+        hiring = Math.min(hiring + H.focusRoles, H.points);
+        add('Hiring', hiring - before, H.focusRoles, `hiring for ${kinds.join(' and ').toLowerCase()}: ${focus.slice(0, 2).map((f) => f.title).join('; ')}${hiring - before < H.focusRoles ? ' (Hiring already near its cap)' : ''}`);
+      }
+      if (jobs.trend) {
+        const t = jobs.trend;
+        const word = t.change > 0 ? 'speeding up' : t.change < 0 ? 'slowing down' : 'steady';
+        note('Hiring', `hiring ${word}: ${fmt(t.from)} → ${fmt(t.to)} open engineering roles since ${t.since}`);
+      }
     }
 
     // Funding
@@ -458,6 +494,7 @@ const SCORING_CONFIG = {
           if (input.hiring_engineers === 'Y') d.push('hiring engineers');
           else if (timing.facts.engRoles) d.push(plural(timing.facts.engRoles, 'open engineering role'));
           else if (input.yc && input.yc.isHiring) d.push('hiring on YC');
+          if (timing.facts.focusRoles) d.push(`hiring for ${timing.facts.focusRoles[0].focus.toLowerCase()} (${timing.facts.focusRoles[0].title})`);
           const tools = fit.facts.aiTools.filter((x) => x !== 'Devin');
           if (tools.length) d.push(`already using ${toolList(tools.slice(0, 2))}`);
           return `${d.join(', ') || 'growing team'} → lead with Devin as capacity for the team they have.`;

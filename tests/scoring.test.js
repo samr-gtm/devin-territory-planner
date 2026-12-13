@@ -312,3 +312,18 @@ test('missing YC, job and AI data is neutral, never a penalty', () => {
 test('every AI coding tool pattern is a valid regex', () => {
   S.SCORING_CONFIG.aiCodingTools.forEach((t) => assert.doesNotThrow(() => new RegExp(t.pattern), t.tool));
 });
+
+test('focus roles add Hiring within its cap, and new roles and the hiring trend show in the reasons', () => {
+  const jobs = {
+    source: 'Ashby', slug: 'acme', total: 8, engineering: 4, datedEngineering: 4, recentEngineering: 3, newRoleDays: 30, examples: [], aiMentions: [], aiPosts: [],
+    focusRoles: [{ focus: 'DevEx', title: 'DevEx Engineer', url: 'https://jobs.ashbyhq.com/acme/1' }],
+    trend: { since: '2026-11-20', from: 2, to: 4, change: 2 },
+  };
+  const s = S.scoreAccount(ycInput({ isHiring: false }), result({ jobs }), undefined, NOW);
+  const h = s.reasons.filter((r) => r.group === 'Hiring');
+  assert.match(h[1].detail, /^4 open engineering roles, 3 posted in the last 30 days on Ashby/);
+  assert.deepStrictEqual([h[2].points, h[2].detail], [0.5, 'hiring for devex: DevEx Engineer']);
+  assert.ok(h.some((r) => r.points === null && r.detail === 'hiring speeding up: 2 → 4 open engineering roles since 2026-11-20'));
+  const capped = S.scoreAccount(input({ hiring_engineers: 'Y' }), result({ jobs }));
+  assert.strictEqual(capped.reasons.filter((r) => r.group === 'Hiring' && r.points !== null).reduce((n, r) => n + r.points, 0), 3);
+});

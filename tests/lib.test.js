@@ -333,7 +333,7 @@ test('job boards: first board with jobs wins; AI tool mentions are counted per p
       if (url.startsWith('https://api.ashbyhq.com/posting-api/job-board/acme')) {
         return { jobs: [
           { title: 'Backend Engineer', department: 'Engineering', descriptionPlain: 'We use Cursor and Claude Code daily.' },
-          { title: 'Frontend Engineer', department: 'Engineering', descriptionPlain: 'Experience with Copilot is a plus.' },
+          { title: 'Frontend Engineer', department: 'Engineering', descriptionPlain: 'Experience with GitHub Copilot is a plus.' },
           { title: 'Account Executive', department: 'Sales', descriptionPlain: 'cursor-free role' },
           { title: 'Hidden', isListed: false, descriptionPlain: '' },
         ] };
@@ -371,4 +371,39 @@ test('ycDirectory keeps only candidates, once each, with the fields Scan uses', 
   assert.strictEqual(d.length, 1);
   assert.strictEqual(d[0].long_description, undefined);
   assert.deepStrictEqual(L.ycCandidates([d], {}).map((c) => c.company), ['Acme AI']);
+});
+
+test('job boards: new roles, focus roles and AI tool posts keep titles and links', async () => {
+  const now = Date.parse('2026-12-13T12:00:00Z');
+  const io = {
+    fetchJson: async (url) => (url === 'https://api.lever.co/v0/postings/acme?mode=json' ? [
+      { text: 'Senior Platform Engineer', categories: { team: 'Engineering' }, descriptionPlain: 'We pair with Claude Code and Devin.', hostedUrl: 'https://jobs.lever.co/acme/1', createdAt: Date.parse('2026-12-01') },
+      { text: 'Developer Productivity Engineer', categories: { team: 'Engineering' }, descriptionPlain: '', hostedUrl: 'https://jobs.lever.co/acme/2', createdAt: Date.parse('2026-09-01') },
+      { text: 'Backend Engineer', categories: { team: 'Engineering' }, descriptionPlain: 'Build our AI copilot for lawyers. Experience with AI coding tools a plus.', hostedUrl: 'https://jobs.lever.co/acme/3', createdAt: Date.parse('2026-12-10') },
+      { text: 'Account Executive', categories: { team: 'Sales' }, descriptionPlain: 'Devin from sales will onboard you.', hostedUrl: 'https://jobs.lever.co/acme/4', createdAt: Date.parse('2026-12-10') },
+    ] : null),
+  };
+  const j = await L.findJobBoard('Acme', '', io, SCORING.aiCodingTools, { focus: SCORING.hiringFocus, newRoleDays: 30, now });
+  assert.strictEqual(j.source, 'Lever');
+  assert.deepStrictEqual([j.engineering, j.datedEngineering, j.recentEngineering], [3, 3, 2]);
+  assert.deepStrictEqual(j.focusRoles.map((x) => [x.focus, x.title, x.url]), [
+    ['Platform engineering', 'Senior Platform Engineer', 'https://jobs.lever.co/acme/1'],
+    ['Developer productivity', 'Developer Productivity Engineer', 'https://jobs.lever.co/acme/2'],
+  ]);
+  // "AI copilot" is not GitHub Copilot, and Devin as a first name is not the tool.
+  assert.deepStrictEqual(j.aiPosts.map((x) => [x.title, x.tools]), [
+    ['Senior Platform Engineer', ['Claude Code', 'Devin']],
+    ['Backend Engineer', ['AI coding tools']],
+  ]);
+  assert.strictEqual(j.roles[0].title, 'Backend Engineer');
+});
+
+test('hiring snapshots: one per day, trend against the latest one at least a week old', () => {
+  const h = {};
+  const day = (d) => Date.parse(`${d}T12:00:00Z`);
+  assert.strictEqual(L.recordHiringSnapshot(h, 'k', { engineering: 4, total: 6 }, day('2026-12-01')), null);
+  assert.strictEqual(L.recordHiringSnapshot(h, 'k', { engineering: 5, total: 7 }, day('2026-12-05')), null);
+  L.recordHiringSnapshot(h, 'k', { engineering: 6, total: 8, datedEngineering: 6, recentEngineering: 2 }, day('2026-12-05'));
+  assert.deepStrictEqual(h.k, [['2026-12-01', 4, null, 6], ['2026-12-05', 6, 2, 8]]);
+  assert.deepStrictEqual(L.recordHiringSnapshot(h, 'k', { engineering: 9, total: 12 }, day('2026-12-13')), { since: '2026-12-05', from: 6, to: 9, change: 3 });
 });

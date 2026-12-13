@@ -16,6 +16,8 @@
   // Results published by the nightly scan (scripts/scan.js) and how old they may be before Scan ignores them.
   const PRECOMPUTED_URL = 'data/scan.json';
   const PRECOMPUTED_MAX_DAYS = 7;
+  // Hiring snapshots per company (one a day), so a later scan can show hiring speeding up or slowing down. Seeded from data/hiring-history.json.
+  const HIRING_HISTORY_KEY = 'territory-planner:hiring';
   const $ = (id) => document.getElementById(id);
 
   const els = {
@@ -63,6 +65,34 @@
       seed: (map) => { Object.entries(map).forEach(([d, login]) => { if (!fresh(entries[d])) entries[d] = { login, at: Date.now() }; }); save(); },
       clear: () => { entries = {}; try { localStorage.removeItem(ORGS_CACHE_KEY); } catch (e) { /* storage disabled */ } },
     };
+  }
+
+  function loadHiring() {
+    try { return JSON.parse(localStorage.getItem(HIRING_HISTORY_KEY) || '{}') || {}; } catch (e) { return {}; }
+  }
+
+  function saveHiring(history) {
+    try { localStorage.setItem(HIRING_HISTORY_KEY, JSON.stringify(history)); } catch (e) { /* storage full or disabled */ }
+  }
+
+  // Records today's job-board snapshot for a freshly fetched result and attaches the trend against earlier snapshots.
+  function recordHiring(key, result) {
+    if (!result || !result.jobs || result.jobs.error) return result;
+    const history = loadHiring();
+    result.jobs.trend = L.recordHiringSnapshot(history, key, result.jobs, Date.now());
+    saveHiring(history);
+    return result;
+  }
+
+  // Adds the nightly scan's snapshots for days this browser doesn't have.
+  function seedHiring(nightly) {
+    const history = loadHiring();
+    Object.entries(nightly || {}).forEach(([key, rows]) => {
+      const mine = history[key] || [];
+      const days = new Set(mine.map((x) => x[0]));
+      history[key] = mine.concat(rows.filter((x) => !days.has(x[0]))).sort((a, b) => a[0].localeCompare(b[0]));
+    });
+    saveHiring(history);
   }
 
   const orgCache = storedOrgCache();
@@ -167,7 +197,7 @@
             inflight.set(key, fetchAccount(row.input, token, signal, (msg) => {
               state.rows.filter((r) => rowKey(r.input) === key && r.status === 'loading').forEach((r) => { r.message = msg; });
               scheduleRender();
-            }));
+            }).then((res) => recordHiring(key, res)));
           }
           state.cache.set(key, await inflight.get(key));
           saveStoredResults();
@@ -278,6 +308,10 @@
       const d = await res.json();
       const at = Date.parse(d.generatedAt);
       if (d.version !== 1 || !Array.isArray(d.companies) || !(Date.now() - at < PRECOMPUTED_MAX_DAYS * 864e5)) return null;
+      try {
+        const h = await fetch('data/hiring-history.json', { cache: 'no-store' });
+        if (h.ok) d.hiring = await h.json();
+      } catch (e) { /* history is optional */ }
       return d;
     } catch (e) {
       return null;
@@ -292,6 +326,7 @@
       if (!mine || mine.fetchedAt < fetchedAt) state.cache.set(key, { ...result, fetchedAt, precomputed: true });
     });
     orgCache.seed(d.orgs || {});
+    if (d.hiring) seedHiring(d.hiring);
   }
 
   /*
@@ -548,8 +583,9 @@
         const j = r(row).jobs;
         if (!j) return text(row.input.domain && row.result ? '—' : '');
         if (j.error) return approx('—', `Job board could not be checked: ${j.error}`);
-        const s = text(num(j.engineering));
-        s.title = `${j.engineering} engineering of ${j.total} open roles on ${j.source} (${j.slug})${j.examples.length ? `: ${j.examples.join('; ')}` : ''}`;
+        const s = text(`${num(j.engineering)}${j.datedEngineering ? ` (${num(j.recentEngineering)} new)` : ''}`);
+        s.title = `${j.engineering} engineering of ${j.total} open roles on ${j.source} (${j.slug})`
+          + `${j.datedEngineering ? `, ${j.recentEngineering} posted in the last ${j.newRoleDays || 30} days` : ''}${j.examples.length ? `: ${j.examples.join('; ')}` : ''}`;
         return s;
       },
     },
@@ -681,6 +717,24 @@
     state.rows.forEach((row) => { row.score = row.result ? S.scoreAccount(row.input, row.result) : null; });
   }
 
+  // "Label: Title (note), Title (note)." with each title linking to its posting.
+  function jobLinks(label, items, note) {
+    const p = document.createElement('p');
+    p.append(`${label}: `);
+    items.forEach((x, i) => {
+      if (i) p.append('; ');
+      if (x.url) {
+        const a = document.createElement('a');
+        a.href = x.url; a.target = '_blank'; a.rel = 'noopener'; a.textContent = x.title;
+        p.append(a);
+      } else p.append(x.title);
+      const n = note(x);
+      if (n) p.append(` (${n})`);
+    });
+    p.append('.');
+    return p;
+  }
+
   function whyRow(row) {
     const tr = document.createElement('tr');
     tr.className = 'why-row';
@@ -695,6 +749,14 @@
       const eol = document.createElement('p');
       eol.textContent = `End-of-life findings: ${row.score.eolFindings.join('; ')}.`;
       inner.append(eol);
+    }
+    const jobs = r(row).jobs;
+    if (jobs && !jobs.error) {
+      [
+        ['Hiring for developer productivity, platform, DevEx or AI enablement', jobs.focusRoles, (x) => x.focus],
+        ['Job posts naming AI coding tools', jobs.aiPosts, (x) => x.tools.join(', ')],
+        ['Newest engineering roles', (jobs.roles || []).slice(0, 5), (x) => (x.postedAt ? `posted ${String(x.postedAt).slice(0, 10)}` : '')],
+      ].forEach(([label, items, note]) => { if (items && items.length) inner.append(jobLinks(`${label} (${jobs.source})`, items, note)); });
     }
     const grid = document.createElement('div');
     grid.className = 'why-grid';
@@ -816,7 +878,7 @@
   function exportCSV() {
     updateScores();
     const header = ['company', 'github_org', 'tier', 'fit', 'timing', 'play', 'pitch', 'tech_debt_score', 'outreach_draft',
-      'domain', 'team_size', 'yc_batch', 'yc_stage', 'yc_hiring', 'open_eng_roles', 'job_board', 'ai_coding_tools', 'existing_devin_user',
+      'domain', 'team_size', 'yc_batch', 'yc_stage', 'yc_hiring', 'open_eng_roles', 'new_eng_roles_30d', 'hiring_trend', 'hiring_focus_roles', 'ai_tool_job_posts', 'job_board', 'ai_coding_tools', 'existing_devin_user',
       'eng_headcount', 'hiring_engineers', 'recent_funding', 'public_repos',
       'active_repos_90d', 'open_issues', 'open_issues_note', 'outdated_deps_share', 'deps_checked', 'eol_findings', 'stars', 'top_languages', 'languages_method', 'status', 'notes'];
     header.push('fit_reasons', 'timing_reasons');
@@ -827,13 +889,18 @@
     const lines = [header].concat(state.rows.filter((row) => row.score).sort(byTier).map((row) => {
       const res = r(row);
       const y = row.input.yc || {};
+      const jobsOk = Boolean(res.jobs && !res.jobs.error);
       return [
         row.input.company, res.login || row.input.github_org,
         row.score ? row.score.tier : '', row.score ? row.score.fit : '', row.score ? row.score.timing : '',
         row.score ? row.score.play : '', row.score ? row.score.pitch : '',
         row.score.techDebtScore, row.score.outreachDraft,
         row.input.domain || '', y.teamSize ?? '', y.batch || '', y.stage || '', row.input.yc ? (y.isHiring ? 'Y' : 'N') : '',
-        res.jobs && !res.jobs.error ? res.jobs.engineering : '', res.jobs && !res.jobs.error ? `${res.jobs.source}:${res.jobs.slug}` : '',
+        jobsOk ? res.jobs.engineering : '', jobsOk && res.jobs.datedEngineering ? res.jobs.recentEngineering : '',
+        jobsOk && res.jobs.trend ? `${res.jobs.trend.from} -> ${res.jobs.trend.to} since ${res.jobs.trend.since}` : '',
+        jobsOk ? (res.jobs.focusRoles || []).map((x) => `${x.focus}: ${x.title} ${x.url}`.trim()).join('; ') : '',
+        jobsOk ? (res.jobs.aiPosts || []).map((x) => `${x.tools.join('/')}: ${x.title} ${x.url}`.trim()).join('; ') : '',
+        jobsOk ? `${res.jobs.source}:${res.jobs.slug}` : '',
         row.score.aiTools.join('; '), row.score.existingDevinUser ? 'Y' : '',
         row.input.eng_headcount, row.input.hiring_engineers, row.input.recent_funding,
         res.publicRepos, res.activeRepos, res.openIssues, res.openIssuesIncomplete ? 'partial_search_result' : res.openIssuesIncludePrs ? 'includes_prs' : '',

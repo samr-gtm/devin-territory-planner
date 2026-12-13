@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /*
  * Nightly scan: the same discovery, enrichment and scoring code as the Scan button, run in Node by .github/workflows/scan.yml.
- * Writes data/scan.json (loaded by Scan on the site) and appends team sizes to data/team-history.json.
+ * Writes data/scan.json (loaded by Scan on the site), appends team sizes to data/team-history.json and
+ * job-board snapshots (engineering roles, new roles, total) to data/hiring-history.json.
  *
  * Each run refreshes the pool companies with no result or the oldest one, until the GitHub rate limit or time budget runs out.
  * Env: GITHUB_TOKEN (optional; Actions' token allows 1,000 requests/hour), SCAN_POOL, SCAN_MIN_TEAM, SCAN_MAX_MINUTES.
@@ -16,6 +17,7 @@ const { createFetcher } = require('../fetch.js');
 const DATA_DIR = path.join(__dirname, '..', 'data');
 const OUT = path.join(DATA_DIR, 'scan.json');
 const HISTORY = path.join(DATA_DIR, 'team-history.json');
+const HIRING = path.join(DATA_DIR, 'hiring-history.json');
 // Companies kept enriched: the top SCAN_POOL by score on YC data among those with at least SCAN_MIN_TEAM people.
 const POOL = Number(process.env.SCAN_POOL) || 400;
 const MIN_TEAM = Number(process.env.SCAN_MIN_TEAM) || 5;
@@ -78,6 +80,7 @@ async function main() {
   const prev = readJson(OUT, {});
   const results = new Map(Object.entries((prev.version === 1 && prev.results) || {}));
   const orgCache = new Map(Object.entries((prev.version === 1 && prev.orgs) || {}));
+  const hiring = readJson(HIRING, {});
   const rate = {};
   const F = createFetcher({ onRate: (resource, info) => { rate[resource] = info; }, exactLanguages: false, orgCache });
 
@@ -101,6 +104,7 @@ async function main() {
       const c = todo.shift();
       try {
         const result = await F.fetchAccount(c, token, undefined, () => {});
+        if (result.jobs && !result.jobs.error) result.jobs.trend = L.recordHiringSnapshot(hiring, key(c), result.jobs, Date.now());
         results.set(key(c), result);
         done++;
       } catch (e) {
@@ -124,6 +128,7 @@ async function main() {
     results: Object.fromEntries(results),
     orgs: Object.fromEntries(orgCache),
   })}\n`);
+  fs.writeFileSync(HIRING, `${JSON.stringify(hiring)}\n`);
   fs.writeFileSync(HISTORY, `${JSON.stringify(appendHistory(readJson(HISTORY, {}), candidates, ycFetchedAt.slice(0, 10)))}\n`);
   console.log(`Refreshed ${done}, failed ${failed}, ${results.size} of ${pool.length} pool companies have results. Stopped: ${stopReason}.`);
 }

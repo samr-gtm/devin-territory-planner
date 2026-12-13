@@ -22,7 +22,7 @@ The steps:
    - the GitHub org whose profile website is on the company's domain, trying the 3 likeliest logins from the domain and name (a name match alone is not accepted). With no match, GitHub signals score 0 and the company is scored on the rest. The match, or "no org", is saved for 30 days so a re-run skips the lookup;
    - the usual GitHub signals and Tech debt scan;
    - AI coding tool files in the 10 most recently pushed repos, and PRs opened by AI coding agents in the last 12 months;
-   - open roles on the company's public Greenhouse, Lever or Ashby job board, matched by domain or name.
+   - the company's public Greenhouse, Lever or Ashby job board, tried by slug (domain label, name, GitHub org) and skipped if none is found. CSV rows get this check too. See [Engineering hiring signal](#engineering-hiring-signal).
 4. **Scoring:** the same Fit, Timing, tier, play and outreach rules as CSV rows. Rows fill in as each company finishes.
 
 **Sources:** public APIs and feeds only (the yc-oss directory mirror, GitHub REST, raw.githubusercontent.com, deps.dev and the Greenhouse, Lever and Ashby job-board APIs). Nothing is scraped, and no LinkedIn data is used.
@@ -30,6 +30,18 @@ The steps:
 **Limits of the YC directory:** it only covers YC companies, team sizes are self-reported and updated irregularly, and it has no headcount history or funding amounts. The directory is saved in the browser for 24 hours; **Clear cache** forgets it.
 
 **GitHub requests:** checking a company live takes about 3 GitHub requests to look for its org, then about 4 more if it has one. Paste a GitHub token for more than a few live checks: the unauthenticated limit is 60 per hour, shared by everyone on the same IP address.
+
+### Engineering hiring signal
+
+From the job board's public postings API:
+
+- **Open engineering roles**, and how many were posted in the last 30 days (`newRoleDays`). Sales, solutions and support engineers don't count. Greenhouse gives `first_published`, Lever `createdAt` and Ashby `publishedAt`.
+- **Focus roles:** engineering titles matching `hiringFocus`: developer productivity or tooling, platform, DevEx or developer experience, and AI enablement or adoption. They add `hiring.focusRoles` (0.5) to Hiring, within its 3-point cap, and show up in the Leverage pitch.
+- **AI coding tools in postings:** posts naming Cursor, GitHub Copilot, Claude Code, Devin, Windsurf (and the other `aiCodingTools`) or asking for "AI coding tools". These score under AI adoption. To avoid false hits, "Copilot" must be "GitHub Copilot", since many startups sell an "AI copilot", and "Devin" must be "Devin AI" or listed next to another tool, since it's also a first name.
+- **Why it fired:** "Why this score" lists the matching titles with links to the postings. The export has `new_eng_roles_30d`, `hiring_focus_roles` and `ai_tool_job_posts`, each title followed by its link.
+- **Snapshots:** each scan saves a snapshot per company: date, engineering roles, new roles and total roles. Browser scans keep them in localStorage; the nightly scan keeps them in `data/hiring-history.json`. A later scan compares against the latest snapshot at least 7 days old and shows "hiring speeding up: 4 → 9 open engineering roles since …" in the reasons and in the export's `hiring_trend`. The trend is shown but not scored yet.
+
+**Limits:** slugs are guesses, so a company on another board (Workable, its own careers page) shows as "no board". A different employer using the same slug would be matched; the board and slug shown on each row make that visible.
 
 ### CSV fallback
 

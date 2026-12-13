@@ -690,7 +690,10 @@ function detectVersions(filename, text) {
     {
       name: 'Greenhouse',
       url: (slug) => `https://boards-api.greenhouse.io/v1/boards/${slug}/jobs?content=true`,
-      jobs: (d) => (d && Array.isArray(d.jobs) ? d.jobs.map((j) => ({ title: j.title || '', department: (j.departments || []).map((x) => x.name).join(' '), text: j.content || '' })) : null),
+      jobs: (d) => (d && Array.isArray(d.jobs) ? d.jobs.map((j) => ({
+        title: j.title || '', department: (j.departments || []).map((x) => x.name).join(' '), text: j.content || '',
+        url: j.absolute_url || '', postedAt: j.first_published || j.updated_at || null,
+      })) : null),
     },
     {
       name: 'Lever',
@@ -699,12 +702,16 @@ function detectVersions(filename, text) {
         title: j.text || '',
         department: [j.categories && j.categories.department, j.categories && j.categories.team].filter(Boolean).join(' '),
         text: [j.descriptionPlain, j.additionalPlain, (j.lists || []).map((l) => l.content).join(' ')].filter(Boolean).join(' '),
+        url: j.hostedUrl || '', postedAt: Number.isFinite(j.createdAt) ? new Date(j.createdAt).toISOString() : null,
       })) : null),
     },
     {
       name: 'Ashby',
       url: (slug) => `https://api.ashbyhq.com/posting-api/job-board/${slug}`,
-      jobs: (d) => (d && Array.isArray(d.jobs) ? d.jobs.filter((j) => j.isListed !== false).map((j) => ({ title: j.title || '', department: [j.department, j.team].filter(Boolean).join(' '), text: j.descriptionPlain || '' })) : null),
+      jobs: (d) => (d && Array.isArray(d.jobs) ? d.jobs.filter((j) => j.isListed !== false).map((j) => ({
+        title: j.title || '', department: [j.department, j.team].filter(Boolean).join(' '), text: j.descriptionPlain || '',
+        url: j.jobUrl || '', postedAt: j.publishedAt || null,
+      })) : null),
     },
   ];
 
@@ -722,31 +729,78 @@ function detectVersions(filename, text) {
     return (tools || []).filter((t) => t.pattern && new RegExp(t.pattern).test(s)).map((t) => t.tool);
   }
 
-  function summarizeJobs(source, slug, jobs, tools) {
+  const postedTime = (j) => { const t = Date.parse(j.postedAt || ''); return Number.isFinite(t) ? t : null; };
+  const jobLink = (j) => ({ title: j.title, url: /^https:\/\//.test(j.url || '') ? j.url : '', postedAt: j.postedAt || null });
+
+  // opts: { focus: SCORING_CONFIG.hiringFocus, newRoleDays, now }. Titles and links are kept so the reasons can be checked.
+  function summarizeJobs(source, slug, jobs, tools, opts) {
+    const o = { focus: [], newRoleDays: 30, now: Date.now(), ...opts };
     const eng = jobs.filter(isEngineeringJob);
+    const dated = eng.filter((j) => postedTime(j) !== null);
+    const recent = dated.filter((j) => postedTime(j) >= o.now - o.newRoleDays * 86400000);
+    const newestFirst = eng.slice().sort((a, b) => (postedTime(b) || 0) - (postedTime(a) || 0));
+    const focusRoles = [];
+    for (const j of newestFirst) {
+      const f = o.focus.find((x) => new RegExp(x.pattern, 'i').test(j.title));
+      if (f && focusRoles.length < 5) focusRoles.push({ ...jobLink(j), focus: f.focus });
+    }
     const mentions = new Map();
-    for (const j of jobs) for (const t of aiToolMentions(`${j.title} ${j.text}`, tools)) mentions.set(t, (mentions.get(t) || 0) + 1);
+    const aiPosts = [];
+    for (const j of jobs) {
+      const found = aiToolMentions(`${j.title} ${j.text}`, tools);
+      found.forEach((t) => mentions.set(t, (mentions.get(t) || 0) + 1));
+      if (found.length && aiPosts.length < 5) aiPosts.push({ ...jobLink(j), tools: found });
+    }
     return {
       source, slug, total: jobs.length, engineering: eng.length,
-      examples: eng.slice(0, 3).map((j) => j.title),
+      // Posting dates: how many engineering roles have one, and how many of those are new.
+      datedEngineering: dated.length, recentEngineering: recent.length, newRoleDays: o.newRoleDays,
+      examples: newestFirst.slice(0, 3).map((j) => j.title),
+      roles: newestFirst.slice(0, 10).map(jobLink),
+      focusRoles,
       aiMentions: [...mentions.entries()].sort((a, b) => b[1] - a[1]).map(([tool, posts]) => ({ tool, posts })),
+      aiPosts,
     };
   }
 
-  // First public job board found for the company. io.fetchJson(url) -> json | null on 404. Returns null if none.
-  async function findJobBoard(company, domain, io, tools) {
+  // First public job board found for the company, trying slugs from the domain, the name and opts.slugs.
+  // io.fetchJson(url) -> json | null on 404. Returns null if none.
+  async function findJobBoard(company, domain, io, tools, opts) {
     const label = hostOf(domain).split('.')[0] || '';
     const words = String(company || '').toLowerCase().match(/[a-z0-9]+/g) || [];
-    const slugs = [...new Set([label, words.join(''), words.join('-')].filter(Boolean))];
+    const extra = ((opts && opts.slugs) || []).map((x) => String(x || '').toLowerCase());
+    const slugs = [...new Set([label, words.join(''), words.join('-'), ...extra].filter((x) => /^[a-z0-9][a-z0-9-]*$/.test(x)))];
     for (const slug of slugs) {
       for (const board of JOB_BOARDS) {
         let data;
         try { data = await io.fetchJson(board.url(slug)); } catch (e) { if (e.name === 'AbortError') throw e; continue; }
         const jobs = data && board.jobs(data);
-        if (jobs && jobs.length) return summarizeJobs(board.name, slug, jobs, tools);
+        if (jobs && jobs.length) return summarizeJobs(board.name, slug, jobs, tools, opts);
       }
     }
     return null;
+  }
+
+  // Hiring snapshots: history[key] = [[day, engineeringRoles, newRoles, totalRoles], ...], one per day, oldest first.
+  // Compares against the latest snapshot at least minDays old: { since, from, to, change }, or null.
+  function hiringTrend(rows, jobs, now, minDays = 7) {
+    const cutoff = now - minDays * 86400000;
+    for (let i = (rows || []).length - 1; i >= 0; i--) {
+      if (Date.parse(rows[i][0]) <= cutoff) return { since: rows[i][0], from: rows[i][1], to: jobs.engineering, change: jobs.engineering - rows[i][1] };
+    }
+    return null;
+  }
+
+  // Saves today's snapshot for key (replacing an earlier one from today) and returns the trend against older ones.
+  function recordHiringSnapshot(history, key, jobs, now, keep = 120) {
+    const day = new Date(now).toISOString().slice(0, 10);
+    const rows = history[key] || (history[key] = []);
+    const trend = hiringTrend(rows, jobs, now);
+    const snap = [day, jobs.engineering, jobs.datedEngineering ? jobs.recentEngineering : null, jobs.total];
+    if (rows.length && rows[rows.length - 1][0] === day) rows[rows.length - 1] = snap;
+    else rows.push(snap);
+    if (rows.length > keep) rows.splice(0, rows.length - keep);
+    return trend;
   }
 
   // AI coding tool config files (CLAUDE.md, .cursorrules, ...) in the most recently pushed repos.
@@ -836,6 +890,9 @@ function detectVersions(filename, text) {
     aiToolMentions,
     summarizeJobs,
     findJobBoard,
+    summarizeJobs,
+    hiringTrend,
+    recordHiringSnapshot,
     scanAiTools,
     countBotPrs,
   };
