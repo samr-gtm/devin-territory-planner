@@ -8,12 +8,18 @@ Plain HTML, CSS and JavaScript. No build step, no dependencies, no server and no
 
 ## Scan: find and score AI companies
 
-One click runs discovery, enrichment and scoring:
+One click shows scored companies. A nightly job does the slow part, so Scan doesn't hit GitHub's per-browser rate limit:
+
+- **Nightly scan** ([`scripts/scan.js`](scripts/scan.js), run by [`.github/workflows/scan.yml`](.github/workflows/scan.yml) at 3:17 AM US Central): the same code as the steps below, in Node. It keeps a pool of the top 400 companies by score on YC data (5+ people) enriched, refreshing those with no result or the oldest each night until GitHub's limit or 50 minutes runs out. With Actions' built-in token (1,000 requests an hour) that's about 150 companies a night, so the whole pool refreshes every 3 days. A `SCAN_GITHUB_TOKEN` repo secret (a personal token with no scopes, 5,000 an hour) refreshes all of it nightly. Results go to `data/scan.json`, committed and deployed with the site; run it by hand from the **Actions** tab.
+- **Scan on the site** loads `data/scan.json` and shows the top N already scored, with no GitHub requests. Companies the nightly scan hasn't reached yet are ranked on YC data; **Scan** on a row checks one live. If the file is missing or more than 7 days old, Scan falls back to checking the top N live in the browser.
+- **Team-size history:** each night also appends changed YC team sizes to `data/team-history.json`, so headcount growth can be measured instead of estimated once a few weeks of history exist.
+
+The steps:
 
 1. **Discovery (YC directory):** the [yc-oss](https://github.com/yc-oss/api) mirror of [ycombinator.com/companies](https://www.ycombinator.com/companies), refreshed daily and readable from the browser. Scan downloads the `artificial-intelligence`, `machine-learning`, `generative-ai`, `ai` and `ai-assistant` tag lists and keeps active companies in the United States with a website and between the minimum team size (default 10) and 500 people.
 2. **Ranking:** every match is scored on its YC fields alone (team size, batch, stage, hiring flag), and the top N (default 25) go on to the full check.
 3. **Public signals (browser):** for each company,
-   - the GitHub org whose profile website is on the company's domain (likely logins first, then GitHub's org search; a name match alone is not accepted). With no match, GitHub signals score 0 and the company is scored on the rest;
+   - the GitHub org whose profile website is on the company's domain, trying the 3 likeliest logins from the domain and name (a name match alone is not accepted). With no match, GitHub signals score 0 and the company is scored on the rest. The match, or "no org", is saved for 30 days so a re-run skips the lookup;
    - the usual GitHub signals and Tech debt scan;
    - AI coding tool files in the 10 most recently pushed repos, and PRs opened by AI coding agents in the last 12 months;
    - open roles on the company's public Greenhouse, Lever or Ashby job board, matched by domain or name.
@@ -23,7 +29,7 @@ One click runs discovery, enrichment and scoring:
 
 **Limits of the YC directory:** it only covers YC companies, team sizes are self-reported and updated irregularly, and it has no headcount history or funding amounts. The directory is saved in the browser for 24 hours; **Clear cache** forgets it.
 
-**GitHub requests:** each company takes about 10 GitHub requests (finding the org plus its signals). Paste a GitHub token for anything over a handful of companies: the unauthenticated limit is 60 per hour.
+**GitHub requests:** checking a company live takes about 3 GitHub requests to look for its org, then about 4 more if it has one. Paste a GitHub token for more than a few live checks: the unauthenticated limit is 60 per hour, shared by everyone on the same IP address.
 
 ### CSV fallback
 
@@ -210,6 +216,8 @@ Every push to `main` runs the unit tests and then publishes the app to https://s
 
 One-time setup by a repo admin: go to **Settings → Pages**, set **Source** to **GitHub Actions**, then merge to `main` or run the workflow from the **Actions** tab.
 
+The nightly scan pushes `data/` to `main` as `github-actions[bot]` and then starts this workflow to redeploy. If `main` is protected, allow GitHub Actions to push to it.
+
 To host a fork, do the same in the fork. The URL becomes `https://<owner>.github.io/<repo>/`.
 
 ## Tests
@@ -227,9 +235,12 @@ node --test
 | `index.html` | Page markup |
 | `styles.css` | Styles |
 | `lib.js` | Pure helpers (CSV parsing, aggregation, sorting), shared by the app and the tests |
-| `app.js` | GitHub API calls, rate-limit handling, rendering |
+| `fetch.js` | GitHub, job-board and dependency fetching, shared by the app and the nightly scan |
+| `app.js` | Running, caching, rate-limit handling, rendering |
+| `scripts/scan.js` | Nightly scan: writes `data/scan.json` and `data/team-history.json` |
 | `sample-companies.csv` | Sample input |
 | `demo.sh` | Serves the folder and opens it scanning one account |
 | `scoring.js` | `SCORING_CONFIG` weights plus Fit, Timing, tier and play rules |
 | `tests/lib.test.js` | Unit tests for `lib.js` |
 | `tests/scoring.test.js` | Unit tests for `scoring.js` |
+| `tests/fetch.test.js`, `tests/scan.test.js` | Unit tests for `fetch.js` and `scripts/scan.js` |

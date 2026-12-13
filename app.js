@@ -3,19 +3,19 @@
 
   const L = window.TerritoryLib;
   const S = window.TerritoryScoring;
-  const API = 'https://api.github.com';
-  const LANGUAGE_CONCURRENCY = 8;
-  // Dependency scan: root files from this many recently pushed and inactive repos, and at most this many package lookups per org.
-  const DEPENDENCY_ACTIVE_REPOS = 20;
-  const DEPENDENCY_INACTIVE_REPOS = 10;
-  const DEPENDENCY_LOOKUPS = 150;
   // Fetched results (never the token) are kept in this browser for this long, so re-runs and reloads skip the API.
   const RESULTS_CACHE_KEY = 'territory-planner:results';
   const RESULTS_CACHE_HOURS = 24;
   // The YC directory lists from Scan are reused for this long (the mirror refreshes daily).
   const DISCOVERY_CACHE_KEY = 'territory-planner:discovery';
   const DISCOVERY_CACHE_HOURS = 24;
-  const AI_TOOLS = S.SCORING_CONFIG.aiCodingTools;
+  const API = 'https://api.github.com';
+  // A company's matched GitHub org (or "none") is reused for this long, so a re-run skips the lookups.
+  const ORGS_CACHE_KEY = 'territory-planner:orgs';
+  const ORGS_CACHE_DAYS = 30;
+  // Results published by the nightly scan (scripts/scan.js) and how old they may be before Scan ignores them.
+  const PRECOMPUTED_URL = 'data/scan.json';
+  const PRECOMPUTED_MAX_DAYS = 7;
   const $ = (id) => document.getElementById(id);
 
   const els = {
@@ -51,6 +51,27 @@
     stopped: { label: 'Stopped', order: 4 },
   };
 
+  // Domain -> GitHub login, or null when no org matched. Saved in localStorage with the time it was found.
+  function storedOrgCache() {
+    let entries = {};
+    try { entries = JSON.parse(localStorage.getItem(ORGS_CACHE_KEY) || '{}') || {}; } catch (e) { /* unreadable: start empty */ }
+    const fresh = (v) => v && Date.now() - v.at < ORGS_CACHE_DAYS * 864e5;
+    const save = () => { try { localStorage.setItem(ORGS_CACHE_KEY, JSON.stringify(entries)); } catch (e) { /* storage full or disabled */ } };
+    return {
+      get: (domain) => (fresh(entries[domain]) ? entries[domain].login : undefined),
+      set: (domain, login) => { entries[domain] = { login, at: Date.now() }; save(); },
+      seed: (map) => { Object.entries(map).forEach(([d, login]) => { if (!fresh(entries[d])) entries[d] = { login, at: Date.now() }; }); save(); },
+      clear: () => { entries = {}; try { localStorage.removeItem(ORGS_CACHE_KEY); } catch (e) { /* storage disabled */ } },
+    };
+  }
+
+  const orgCache = storedOrgCache();
+  const { request, fetchAccount, noGithubSignals } = window.TerritoryFetch.createFetcher({
+    onRate: (resource, info) => { state.rate[resource] = info; renderRate(); },
+    requestInit: { cache: 'no-store' },
+    orgCache,
+  });
+
   // Scan rows are keyed by company domain (their GitHub org is looked up later); CSV rows by GitHub org.
   const rowKey = (input) => (input.domain ? `domain:${input.domain}` : input.github_org.toLowerCase());
 
@@ -65,7 +86,7 @@
   // Merged with what other tabs saved (newest result per org wins), minus forget. Newest first; if storage is full, drop the oldest orgs.
   function saveStoredResults(forget = []) {
     const merged = loadStoredResults();
-    state.cache.forEach((v, k) => { if (!merged.has(k) || v.fetchedAt >= merged.get(k).fetchedAt) merged.set(k, v); });
+    state.cache.forEach((v, k) => { if (!v.precomputed && (!merged.has(k) || v.fetchedAt >= merged.get(k).fetchedAt)) merged.set(k, v); });
     forget.forEach((k) => merged.delete(k));
     const entries = [...merged.entries()].sort((a, b) => b[1].fetchedAt - a[1].fetchedAt);
     for (let n = entries.length; n > 0; n--) {
@@ -77,10 +98,11 @@
     try { localStorage.removeItem(RESULTS_CACHE_KEY); } catch (e) { /* storage disabled */ }
   }
 
-  // A cached result, unless it has aged past RESULTS_CACHE_HOURS while the tab stayed open.
+  // A cached result, unless it has aged past RESULTS_CACHE_HOURS (PRECOMPUTED_MAX_DAYS for nightly results) while the tab stayed open.
   function freshCached(key) {
     const hit = state.cache.get(key);
-    if (hit && Date.now() - hit.fetchedAt > RESULTS_CACHE_HOURS * 3600e3) { state.cache.delete(key); return null; }
+    const maxAge = hit && hit.precomputed ? PRECOMPUTED_MAX_DAYS * 864e5 : RESULTS_CACHE_HOURS * 3600e3;
+    if (hit && Date.now() - hit.fetchedAt > maxAge) { state.cache.delete(key); return null; }
     return hit || null;
   }
 
@@ -90,309 +112,6 @@
     if (min < 60) return `${min} min ago`;
     const h = Math.round(min / 60);
     return `${h} hour${h === 1 ? '' : 's'} ago`;
-  }
-
-  // ---------- GitHub API ----------
-
-  class ApiError extends Error {
-    constructor(kind, message, extra) { super(message); this.kind = kind; Object.assign(this, extra); }
-  }
-
-  const sleep = (ms, signal) => new Promise((resolve, reject) => {
-    const t = setTimeout(resolve, ms);
-    if (signal) signal.addEventListener('abort', () => { clearTimeout(t); reject(new DOMException('Aborted', 'AbortError')); }, { once: true });
-  });
-
-  function trackRate(res) {
-    const resource = res.headers.get('x-ratelimit-resource');
-    const remaining = res.headers.get('x-ratelimit-remaining');
-    if (!resource || remaining === null) return;
-    state.rate[resource] = {
-      remaining: Number(remaining),
-      limit: Number(res.headers.get('x-ratelimit-limit')),
-      reset: Number(res.headers.get('x-ratelimit-reset')),
-    };
-    renderRate();
-  }
-
-  async function request(url, token, signal) {
-    const headers = { Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' };
-    if (token) headers.Authorization = `Bearer ${token}`;
-    for (let attempt = 0; ; attempt++) {
-      let res;
-      try {
-        res = await fetch(url, { headers, signal, cache: 'no-store' });
-      } catch (e) {
-        if (e.name === 'AbortError') throw e;
-        throw new ApiError('network', 'Could not reach api.github.com. Check your connection or any blocking extension.');
-      }
-      trackRate(res);
-      if (res.ok) return { data: await res.json(), link: res.headers.get('link') };
-
-      const body = await res.json().catch(() => ({}));
-      const msg = body.message || res.statusText;
-      if (res.status === 404) throw new ApiError('not_found', 'Not found');
-      if (res.status === 401) throw new ApiError('auth', 'GitHub rejected the token (401 Bad credentials). Fix it or clear the token field to run unauthenticated.');
-      if (res.status === 403 || res.status === 429) {
-        const resource = res.headers.get('x-ratelimit-resource') || 'core';
-        const retryAfter = Number(res.headers.get('retry-after')) || 0;
-        if (res.headers.get('x-ratelimit-remaining') === '0') {
-          throw new ApiError('rate_limit', msg, { resource, reset: Number(res.headers.get('x-ratelimit-reset')) });
-        }
-        // Secondary (abuse) limits send Retry-After; short waits are worth absorbing.
-        if (retryAfter && retryAfter <= 60 && attempt < 2) { await sleep(retryAfter * 1000 + 250, signal); continue; }
-        if (/rate limit/i.test(msg)) {
-          throw new ApiError('rate_limit', msg, { resource, reset: Math.floor(Date.now() / 1000) + (retryAfter || 60) });
-        }
-      }
-      if (res.status >= 500 && attempt < 2) { await sleep(1000 * (attempt + 1), signal); continue; }
-      throw new ApiError('http', `GitHub returned ${res.status}: ${msg}`, { status: res.status });
-    }
-  }
-
-  async function pool(items, size, fn) {
-    let i = 0;
-    const workers = Array.from({ length: Math.min(size, items.length) }, async () => {
-      while (i < items.length) { const item = items[i++]; await fn(item); }
-    });
-    await Promise.all(workers);
-  }
-
-  async function countOpenIssues(profile, token, signal, progress) {
-    const qualifier = profile.type === 'Organization' ? 'org' : 'user';
-    const url = `${API}/search/issues?q=${encodeURIComponent(`${qualifier}:${profile.login} is:issue is:open is:public`)}&per_page=1`;
-    const data = await search(url, token, signal, progress);
-    return { count: data.total_count, incomplete: Boolean(data.incomplete_results) };
-  }
-
-  // PRs opened by AI coding agents (SCORING_CONFIG.aiCodingTools bots) in the last 12 months. Repeated author: qualifiers are ORed.
-  async function countAgentPrs(profile, token, signal, progress) {
-    const bots = AI_TOOLS.flatMap((t) => t.bots || []);
-    if (!bots.length) return null;
-    const qualifier = profile.type === 'Organization' ? 'org' : 'user';
-    const since = new Date(Date.now() - 365 * 86400000).toISOString().slice(0, 10);
-    const q = `${qualifier}:${profile.login} is:pr is:public created:>=${since} ${bots.map((b) => `author:app/${b}`).join(' ')}`;
-    const data = await search(`${API}/search/issues?q=${encodeURIComponent(q)}&per_page=100`, token, signal, progress);
-    const counts = L.countBotPrs(data.items, data.total_count, AI_TOOLS);
-    // Per-tool counts come from the first 100 PRs; past that, count Devin separately so an existing customer is never missed.
-    const devin = AI_TOOLS.find((t) => t.tool === 'Devin');
-    if (data.total_count > (data.items || []).length && devin && devin.bots.length && !counts.byTool.Devin) {
-      const dq = `${qualifier}:${profile.login} is:pr is:public created:>=${since} ${devin.bots.map((b) => `author:app/${b}`).join(' ')}`;
-      const d = await search(`${API}/search/issues?q=${encodeURIComponent(dq)}&per_page=1`, token, signal, progress);
-      if (d.total_count) counts.byTool.Devin = d.total_count;
-    }
-    return counts;
-  }
-
-  async function search(url, token, signal, progress) {
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        return (await request(url, token, signal)).data;
-      } catch (e) {
-        // The search limit (10/min unauthenticated, 30/min with a token) resets every minute, so wait it out.
-        const waitMs = e.kind === 'rate_limit' && e.resource === 'search' ? e.reset * 1000 - Date.now() + 1000 : -1;
-        if (waitMs < 0 || waitMs > 65000) throw e;
-        progress(`Waiting ${Math.ceil(waitMs / 1000)}s for the search rate limit`);
-        await sleep(waitMs, signal);
-      }
-    }
-    throw new ApiError('rate_limit', 'Search rate limit', { resource: 'search' });
-  }
-
-  // ---------- Dependencies (raw.githubusercontent.com + deps.dev) ----------
-
-  // Plain GET that never carries the GitHub token. 404 -> null.
-  async function fetchPublic(url, signal, as) {
-    const host = new URL(url).host;
-    let res;
-    try {
-      res = await fetch(url, { signal });
-    } catch (e) {
-      if (e.name === 'AbortError') throw e;
-      throw new Error(`could not reach ${host}`);
-    }
-    if (res.status === 404) return null;
-    if (!res.ok) throw new Error(`${host} returned ${res.status}`);
-    return as === 'json' ? res.json() : res.text();
-  }
-
-  // Latest version per package, shared across orgs and runs.
-  const latestCache = new Map();
-
-  function fetchDependencies(repos, signal, progress) {
-    return L.scanDependencies(repos, {
-      fetchText: (url) => fetchPublic(url, signal, 'text'),
-      fetchJson: (url) => fetchPublic(url, signal, 'json'),
-      latestCache,
-      progress,
-      now: Date.now(),
-    }, { activeRepos: DEPENDENCY_ACTIVE_REPOS, inactiveRepos: DEPENDENCY_INACTIVE_REPOS, maxLookups: DEPENDENCY_LOOKUPS });
-  }
-
-  async function fetchSignals(org, token, signal, progress) {
-    progress('Looking up account');
-    let profile;
-    try {
-      profile = (await request(`${API}/users/${encodeURIComponent(org)}`, token, signal)).data;
-    } catch (e) {
-      if (e.kind === 'not_found') throw new ApiError('not_found', `No GitHub org or user named "${org}"`);
-      throw e;
-    }
-
-    const base = profile.type === 'Organization'
-      ? `${API}/orgs/${encodeURIComponent(profile.login)}/repos?type=public&per_page=100`
-      : `${API}/users/${encodeURIComponent(profile.login)}/repos?type=owner&per_page=100`;
-    const totalPages = Math.max(1, Math.ceil(profile.public_repos / 100));
-    const repos = [];
-    let url = base;
-    for (let page = 1; url; page++) {
-      progress(`Listing repos, page ${page} of ${totalPages}`);
-      const r = await request(url, token, signal);
-      repos.push(...r.data);
-      url = L.nextPageUrl(r.link);
-    }
-
-    const summary = L.summarizeRepos(repos, Date.now(), L.ACTIVE_WINDOW_DAYS);
-
-    let languages;
-    let languageTotals;
-    let languagesExact = false;
-    let languageSkipped = 0;
-    const langRepos = L.languageRepos(repos);
-    if (token) {
-      const totals = {};
-      let done = 0;
-      await pool(langRepos, LANGUAGE_CONCURRENCY, async (repo) => {
-        try {
-          L.addLanguageBytes(totals, (await request(`${API}/repos/${repo.full_name}/languages`, token, signal)).data);
-        } catch (e) {
-          if (e.kind === 'rate_limit' || e.kind === 'auth' || e.name === 'AbortError') throw e;
-          languageSkipped++;
-        }
-        done++;
-        if (done % 5 === 0 || done === langRepos.length) progress(`Reading languages, ${done} of ${langRepos.length} repos`);
-      });
-      languageTotals = totals;
-      languagesExact = true;
-    } else {
-      languageTotals = L.approxLanguageBytes(repos);
-    }
-    languages = L.topLanguages(languageTotals, 5);
-
-    progress('Counting open issues');
-    let openIssues;
-    let openIssuesIncludePrs = false;
-    let openIssuesIncomplete = false;
-    try {
-      ({ count: openIssues, incomplete: openIssuesIncomplete } = await countOpenIssues(profile, token, signal, progress));
-    } catch (e) {
-      if (e.kind === 'auth' || e.name === 'AbortError') throw e;
-      openIssues = summary.openIssuesAndPrs;
-      openIssuesIncludePrs = true;
-    }
-
-    progress('Checking dependencies');
-    let dependencies;
-    try {
-      dependencies = await fetchDependencies(langRepos, signal, progress);
-    } catch (e) {
-      if (e.name === 'AbortError') throw e;
-      dependencies = { reposSampled: 0, manifests: 0, packages: 0, checked: 0, outdated: 0, share: 0, examples: [], repos: [], error: e.message };
-    }
-
-    progress('Checking AI coding tools');
-    let aiTools;
-    try {
-      aiTools = await L.scanAiTools(repos, { fetchText: (u) => fetchPublic(u, signal, 'text'), now: Date.now() }, AI_TOOLS, S.SCORING_CONFIG.fit.aiAdoption.configFiles.maxRepos);
-    } catch (e) {
-      if (e.name === 'AbortError') throw e;
-      aiTools = { reposScanned: 0, reposWithTools: 0, share: 0, byTool: {}, examples: [], error: e.message };
-    }
-    let botPrs;
-    try {
-      botPrs = await countAgentPrs(profile, token, signal, progress);
-    } catch (e) {
-      if (e.kind === 'auth' || e.name === 'AbortError') throw e;
-      botPrs = { error: e.kind === 'rate_limit' ? 'GitHub search rate limit' : e.message };
-    }
-
-    return {
-      login: profile.login,
-      type: profile.type,
-      publicRepos: profile.public_repos,
-      activeRepos: summary.activeRepos,
-      stars: summary.stars,
-      openIssues,
-      openIssuesIncludePrs,
-      openIssuesIncomplete,
-      languages,
-      languageTotals,
-      languagesExact,
-      // Kept for the legacy signals in scoring.js (Python 2-era, AngularJS, large repos).
-      repoFacts: langRepos.map((x) => ({
-        name: x.name, description: x.description, topics: x.topics, language: x.language, size: x.size, pushed_at: x.pushed_at,
-      })),
-      dependencies,
-      aiTools,
-      botPrs,
-      languageRepoCount: langRepos.length,
-      languageSkipped,
-      fetchedAt: new Date(),
-    };
-  }
-
-  // A company found by Scan: match its GitHub org by website, then add its public job board. CSV rows go straight to fetchSignals.
-  async function fetchAccount(input, token, signal, progress) {
-    if (!input.domain) return fetchSignals(input.github_org, token, signal, progress);
-    let org = input.github_org;
-    if (!org) {
-      progress('Finding GitHub org');
-      org = await findGithubOrg(input, token, signal, progress);
-    }
-    const result = org ? await fetchSignals(org, token, signal, progress) : noGithubSignals(input);
-    progress('Checking job boards');
-    try {
-      result.jobs = await L.findJobBoard(input.company, input.domain, { fetchJson: (u) => fetchPublic(u, signal, 'json') }, AI_TOOLS);
-    } catch (e) {
-      if (e.name === 'AbortError') throw e;
-      result.jobs = { error: e.message };
-    }
-    return result;
-  }
-
-  // GitHub signals for a company with no matching org: all neutral, so it is scored on YC and job-board signals alone.
-  function noGithubSignals(input) {
-    return {
-      login: null, noGithub: `No public GitHub org with ${input.domain} as its website`,
-      publicRepos: 0, activeRepos: 0, stars: 0, openIssues: 0, languages: [], languageTotals: {}, languagesExact: true,
-      repoFacts: [], dependencies: null, aiTools: null, botPrs: null, languageRepoCount: 0, languageSkipped: 0, fetchedAt: new Date(),
-    };
-  }
-
-  // Tries likely logins, then GitHub's org search by name; only an org whose profile website is on the company's domain counts.
-  async function findGithubOrg(input, token, signal, progress) {
-    const profiles = [];
-    const tried = new Set();
-    const check = async (login) => {
-      if (tried.has(login.toLowerCase())) return null;
-      tried.add(login.toLowerCase());
-      try {
-        profiles.push((await request(`${API}/users/${encodeURIComponent(login)}`, token, signal)).data);
-      } catch (e) {
-        if (e.kind !== 'not_found') throw e;
-      }
-      return L.matchGithubOrg(input.domain, profiles);
-    };
-    for (const login of L.orgCandidates(input.company, input.domain).slice(0, 3)) {
-      const hit = await check(login);
-      if (hit) return hit;
-    }
-    const data = await search(`${API}/search/users?q=${encodeURIComponent(`${input.company} type:org`)}&per_page=5`, token, signal, progress);
-    for (const item of (data.items || []).slice(0, 3)) {
-      const hit = await check(item.login);
-      if (hit) return hit;
-    }
-    return null;
   }
 
   // ---------- Running ----------
@@ -548,21 +267,50 @@
       if (!res.ok) throw new Error(`YC directory error (${res.status}) for tag "${tag}". Try again later.`);
       return res.json();
     }));
-    // Keep only fields Scan uses: the full lists are several MB.
-    const keep = ['id', 'name', 'slug', 'website', 'one_liner', 'team_size', 'batch', 'stage', 'status', 'isHiring', 'regions', 'all_locations', 'url'];
-    const companies = L.ycCandidates(lists, { minTeam: 1 }).map((c) => c.yc.id);
-    const byId = new Map();
-    lists.forEach((list) => (list || []).forEach((x) => { if (companies.includes(x.id) && !byId.has(x.id)) byId.set(x.id, Object.fromEntries(keep.map((k) => [k, x[k]]))); }));
-    return { fetchedAt: Date.now(), companies: [...byId.values()] };
+    return { fetchedAt: Date.now(), companies: L.ycDirectory(lists) };
   }
 
-  // Scan: YC directory -> active US AI companies -> ranked by the score on YC data alone -> the top N get the full GitHub and job-board fetch.
+  // The nightly scan's output, or null when the site has none yet (or it is older than PRECOMPUTED_MAX_DAYS).
+  async function loadPrecomputed() {
+    try {
+      const res = await fetch(PRECOMPUTED_URL, { cache: 'no-store' });
+      if (!res.ok) return null;
+      const d = await res.json();
+      const at = Date.parse(d.generatedAt);
+      if (d.version !== 1 || !Array.isArray(d.companies) || !(Date.now() - at < PRECOMPUTED_MAX_DAYS * 864e5)) return null;
+      return d;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  // Nightly results go into the in-memory cache (never localStorage) unless this browser has a newer live result.
+  function usePrecomputed(d) {
+    Object.entries(d.results || {}).forEach(([key, result]) => {
+      const fetchedAt = new Date(result.fetchedAt);
+      const mine = state.cache.get(key);
+      if (!mine || mine.fetchedAt < fetchedAt) state.cache.set(key, { ...result, fetchedAt, precomputed: true });
+    });
+    orgCache.seed(d.orgs || {});
+  }
+
+  /*
+   * Scan: YC directory -> active US AI companies -> ranked by score -> the top N.
+   * With the nightly scan's data/scan.json, rows come pre-scored and nothing is fetched live (Scan / Rescan on a row still does).
+   * Without it, the top N by score on YC data alone get the full GitHub and job-board fetch here.
+   */
   async function scan() {
     if (state.running || state.discovering) return;
     const limit = Number(els.scanLimit.value);
     const minTeam = Number(els.minTeam.value) || 1;
-    let data = loadDiscovery();
+    state.discovering = true;
+    updateControls();
+    scanStatus('Loading the nightly scan…');
+    const nightly = await loadPrecomputed();
+    state.discovering = false;
+    let data = nightly ? { fetchedAt: Date.parse(nightly.ycFetchedAt), companies: nightly.companies } : loadDiscovery();
     const cached = Boolean(data);
+    if (nightly) usePrecomputed(nightly);
     if (!data) {
       state.discovering = true;
       updateControls();
@@ -580,20 +328,24 @@
     }
     const matches = L.ycCandidates([data.companies], { minTeam });
     const now = Date.now();
-    const pre = (c) => S.scoreAccount(c, noGithubSignals(c), undefined, now);
+    const pre = (c) => S.scoreAccount(c, freshCached(rowKey(c)) || noGithubSignals(c), undefined, now);
     const ranked = matches.map((c) => ({ c, s: pre(c) }))
       .sort((a, b) => a.s.tier - b.s.tier || b.s.combined - a.s.combined || (b.c.yc.teamSize || 0) - (a.c.yc.teamSize || 0));
     const companies = ranked.slice(0, limit).map((x) => x.c);
     const n = companies.length;
-    scanStatus(`${num(matches.length)} active US AI companies in the YC directory with ${minTeam}–500 people${cached ? ` (downloaded ${ago(data.fetchedAt)})` : ''}. `
-      + `Checking GitHub and job boards for the top ${n} by score on YC data.`
-      + `${n && !els.token.value.trim() ? ' Add a GitHub token below: each company takes about 10 GitHub requests and the free limit is 60 per hour.' : ''}`);
+    const scored = companies.filter((c) => freshCached(rowKey(c))).length;
+    const where = `${num(matches.length)} active US AI companies in the YC directory with ${minTeam}–500 people`;
+    scanStatus(nightly
+      ? `${where}. Showing the top ${n} from the nightly scan (${ago(Date.parse(nightly.generatedAt))}): ${num(scored)} have GitHub and job-board results, the rest are ranked on YC data. Click Scan on a row to check it live.`
+      : `${where}${cached ? ` (downloaded ${ago(data.fetchedAt)})` : ''}. `
+        + `Checking GitHub and job boards for the top ${n} by score on YC data.`
+        + `${n && !els.token.value.trim() ? ' Add a GitHub token below: each company takes about 6 GitHub requests and the free limit is 60 per hour.' : ''}`);
     els.csvFallback.open = false;
     setRows(companies);
     hideBanner();
     updateControls();
     scheduleRender();
-    if (n) run();
+    if (n && !nightly) run();
   }
 
   els.scan.addEventListener('click', scan);
@@ -674,6 +426,7 @@
   els.fetch.addEventListener('click', () => run());
   els.clearCache.addEventListener('click', () => {
     state.cache.clear();
+    orgCache.clear();
     try { localStorage.removeItem(RESULTS_CACHE_KEY); localStorage.removeItem(DISCOVERY_CACHE_KEY); } catch (e) { /* storage disabled */ }
     state.rows.forEach((r) => { if (r.status === 'done') { r.status = 'pending'; r.result = null; r.message = ''; } });
     state.expanded.clear();

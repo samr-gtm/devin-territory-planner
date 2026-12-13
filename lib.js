@@ -632,6 +632,21 @@ function detectVersions(filename, text) {
   }
 
   // Active US companies from the tag lists, deduplicated, with a website and a team of minTeam..maxTeam people.
+  // Fields Scan uses from a YC directory entry; the full tag lists are several MB.
+  const YC_FIELDS = ['id', 'name', 'slug', 'website', 'one_liner', 'team_size', 'batch', 'stage', 'status', 'isHiring', 'regions', 'all_locations', 'url'];
+
+  // The tag lists reduced to the entries ycCandidates could ever keep (any team size), with only YC_FIELDS: what Scan caches and the nightly scan publishes.
+  function ycDirectory(lists) {
+    const keepIds = new Set(ycCandidates(lists, { minTeam: 1 }).map((c) => c.yc.id));
+    const byId = new Map();
+    for (const list of lists) {
+      for (const x of list || []) {
+        if (x && keepIds.has(x.id) && !byId.has(x.id)) byId.set(x.id, Object.fromEntries(YC_FIELDS.map((k) => [k, x[k]])));
+      }
+    }
+    return [...byId.values()];
+  }
+
   function ycCandidates(lists, opts) {
     const o = { minTeam: 1, maxTeam: 500, region: 'United States of America', ...opts };
     const byId = new Map();
@@ -813,6 +828,7 @@ function detectVersions(filename, text) {
     ycBatchDate,
     companyFromYc,
     ycCandidates,
+    ycDirectory,
     orgCandidates,
     matchGithubOrg,
     JOB_BOARDS,

@@ -364,3 +364,11 @@ test('countBotPrs groups agent PRs by tool', () => {
   const items = [{ user: { login: 'devin-ai-integration[bot]' } }, { user: { login: 'copilot-swe-agent[bot]' } }, { user: { login: 'devin-ai-integration[bot]' } }, { user: { login: 'someone' } }];
   assert.deepStrictEqual(L.countBotPrs(items, 4, SCORING.aiCodingTools), { total: 4, byTool: { Devin: 2, 'GitHub Copilot': 1 }, sampled: 4 });
 });
+
+test('ycDirectory keeps only candidates, once each, with the fields Scan uses', () => {
+  const lists = [[yc({ long_description: 'x'.repeat(1000) }), yc({ id: 3, name: 'Gone', website: 'gone.ai', status: 'Inactive' })], [yc({})]];
+  const d = L.ycDirectory(lists);
+  assert.strictEqual(d.length, 1);
+  assert.strictEqual(d[0].long_description, undefined);
+  assert.deepStrictEqual(L.ycCandidates([d], {}).map((c) => c.company), ['Acme AI']);
+});

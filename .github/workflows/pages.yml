@@ -37,7 +37,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Collect site files
-        run: mkdir _site && cp index.html styles.css lib.js scoring.js app.js sample-companies.csv .nojekyll _site/
+        run: |
+          mkdir _site && cp index.html styles.css lib.js scoring.js fetch.js app.js sample-companies.csv .nojekyll _site/
+          if [ -d data ]; then cp -r data _site/; fi
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
