@@ -770,15 +770,19 @@ function detectVersions(filename, text) {
     const words = String(company || '').toLowerCase().match(/[a-z0-9]+/g) || [];
     const extra = ((opts && opts.slugs) || []).map((x) => String(x || '').toLowerCase());
     const slugs = [...new Set([label, words.join(''), words.join('-'), ...extra].filter((x) => /^[a-z0-9][a-z0-9-]*$/.test(x)))];
+    // A board with no open postings still exists (unknown slugs return 404), so it is used when no board has postings;
+    // that way a company that stops hiring records 0 roles instead of "no board".
+    let empty = null;
     for (const slug of slugs) {
       for (const board of JOB_BOARDS) {
         let data;
         try { data = await io.fetchJson(board.url(slug)); } catch (e) { if (e.name === 'AbortError') throw e; continue; }
         const jobs = data && board.jobs(data);
         if (jobs && jobs.length) return summarizeJobs(board.name, slug, jobs, tools, opts);
+        if (jobs && !empty) empty = { board, slug };
       }
     }
-    return null;
+    return empty ? summarizeJobs(empty.board.name, empty.slug, [], tools, opts) : null;
   }
 
 

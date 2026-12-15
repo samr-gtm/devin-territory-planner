@@ -26,6 +26,8 @@ const MIN_TEAM = Number(process.env.SCAN_MIN_TEAM) || 5;
 const MAX_MINUTES = Number(process.env.SCAN_MAX_MINUTES) || 50;
 // A result younger than this is left alone.
 const REFRESH_HOURS = 20;
+// GitHub org matches (and misses) are looked up again after this many days, so a company that creates an org is found.
+const ORG_CACHE_DAYS = 30;
 // Stop starting companies when fewer GitHub core requests than this are left.
 const RESERVE = 15;
 const WORKERS = 3;
@@ -78,12 +80,32 @@ async function downloadYc() {
   }));
 }
 
+// domain -> GitHub login (null = no org), dropping entries checked more than ORG_CACHE_DAYS ago. set() records the check time.
+function loadOrgCache(prev, now) {
+  const orgs = (prev.version === 1 && prev.orgs) || {};
+  const at = (prev.version === 1 && prev.orgsCheckedAt) || {};
+  const cache = new Map();
+  cache.checkedAt = {};
+  for (const [domain, login] of Object.entries(orgs)) {
+    const t = Date.parse(at[domain]);
+    const checked = Number.isFinite(t) ? t : now;
+    if (now - checked > ORG_CACHE_DAYS * 864e5) continue;
+    cache.set(domain, login);
+    cache.checkedAt[domain] = new Date(checked).toISOString();
+  }
+  const set = cache.set.bind(cache);
+  cache.set = (domain, login) => { cache.checkedAt[domain] = new Date().toISOString(); return set(domain, login); };
+  const del = cache.delete.bind(cache);
+  cache.delete = (domain) => { delete cache.checkedAt[domain]; return del(domain); };
+  return cache;
+}
+
 async function main() {
   const started = Date.now();
   const token = process.env.GITHUB_TOKEN || '';
   const prev = readJson(OUT, {});
   const results = new Map(Object.entries((prev.version === 1 && prev.results) || {}));
-  const orgCache = new Map(Object.entries((prev.version === 1 && prev.orgs) || {}));
+  const orgCache = loadOrgCache(prev, started);
   const hiring = readJson(HIRING, {});
   const rate = {};
   const F = createFetcher({ onRate: (resource, info) => { rate[resource] = info; }, exactLanguages: false, orgCache, funding: FUNDING });
@@ -131,6 +153,7 @@ async function main() {
     companies,
     results: Object.fromEntries(results),
     orgs: Object.fromEntries(orgCache),
+    orgsCheckedAt: orgCache.checkedAt,
   })}\n`);
   fs.writeFileSync(HIRING, `${JSON.stringify(hiring)}\n`);
   fs.writeFileSync(HISTORY, `${JSON.stringify(appendHistory(readJson(HISTORY, {}), candidates, ycFetchedAt.slice(0, 10)))}\n`);
@@ -141,4 +164,4 @@ if (require.main === module) {
   main().catch((e) => { console.error(e); process.exit(1); });
 }
 
-module.exports = { refreshOrder, choosePool, appendHistory };
+module.exports = { refreshOrder, choosePool, appendHistory, loadOrgCache };

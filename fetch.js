@@ -277,11 +277,11 @@
 
     // A company found by Scan: match its GitHub org by website, then add its public job board. CSV rows go straight to fetchSignals.
     // Every company also gets its public job board (Greenhouse, Lever, Ashby), tried by slug; jobs stays null when none is found.
-    async function addJobs(result, input, signal, progress) {
+    async function addJobs(result, input, signal, progress, login) {
       progress('Checking job boards');
       try {
         result.jobs = await L.findJobBoard(input.company, input.domain, { fetchJson: (u) => fetchPublic(u, signal, 'json') }, AI_TOOLS,
-          { focus: S.SCORING_CONFIG.hiringFocus, newRoleDays: S.SCORING_CONFIG.newRoleDays, now: Date.now(), slugs: [input.github_org] });
+          { focus: S.SCORING_CONFIG.hiringFocus, newRoleDays: S.SCORING_CONFIG.newRoleDays, now: Date.now(), slugs: [input.github_org || login] });
       } catch (e) {
         if (e.name === 'AbortError') throw e;
         result.jobs = { error: e.message };
@@ -378,7 +378,7 @@
         orgCache.set(input.domain, org);
       }
       const result = org ? await fetchSignals(org, token, signal, progress) : noGithubSignals(input);
-      return addFunding(await addJobs(result, input, signal, progress), input, signal, progress);
+      return addFunding(await addJobs(result, input, signal, progress, org), input, signal, progress);
     }
 
     // GitHub signals for a company with no matching org: all neutral, so it is scored on YC and job-board signals alone.

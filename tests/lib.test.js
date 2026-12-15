@@ -441,3 +441,9 @@ test('news matching: own site or YC is high, "<Company> raises" is medium, a pas
   assert.strictEqual(m('Harper launches a new product', 'https://techcrunch.com/x'), null);
   assert.strictEqual(m('Harperly raises $5M', 'https://techcrunch.com/x'), null);
 });
+
+test('job boards: a board with no postings counts as 0 roles when no board has postings', async () => {
+  const io = { fetchJson: async (url) => (url.startsWith('https://boards-api.greenhouse.io/v1/boards/acme/') ? { jobs: [] } : null) };
+  const j = await L.findJobBoard('Acme', 'acme.ai', io, SCORING.aiCodingTools);
+  assert.deepStrictEqual([j.source, j.slug, j.total, j.engineering], ['Greenhouse', 'acme', 0, 0]);
+});

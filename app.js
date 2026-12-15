@@ -718,7 +718,11 @@
   }
 
   function updateScores() {
-    state.rows.forEach((row) => { row.score = row.result ? S.scoreAccount(row.input, row.result) : null; });
+    // A Scan row not checked yet keeps its score on YC data alone, so it still ranks and exports next to checked rows.
+    state.rows.forEach((row) => {
+      row.score = row.result ? S.scoreAccount(row.input, row.result)
+        : row.input.yc ? S.scoreAccount(row.input, { ...noGithubSignals(row.input), noGithub: 'Not checked yet: scored on YC data only' }) : null;
+    });
   }
 
   // "Label: Title (note), Title (note)." with each title linking to its posting.
