@@ -430,6 +430,7 @@ test('parseFormD and parseAmount read amounts and dates', () => {
   assert.strictEqual(L.parseAmount('Acme raises $12.5M seed'), 12.5e6);
   assert.strictEqual(L.parseAmount('Acme valued at $3.2B'), 3.2e9);
   assert.strictEqual(L.parseAmount('Acme raises 40 million'), null);
+  assert.strictEqual(L.parseAmount('Acme raises $750,000'), 750000);
 });
 
 test('news matching: own site or YC is high, "<Company> raises" is medium, a passing mention is low', () => {
@@ -444,6 +445,7 @@ test('news matching: own site or YC is high, "<Company> raises" is medium, a pas
   assert.strictEqual(m('Harper lands $10M contract with the Navy', 'https://techcrunch.com/x'), null);
   assert.strictEqual(m('Harper raises €10M', 'https://techcrunch.com/x').confidence, 'medium');
   assert.strictEqual(m('Harper raises API prices to £20 per million tokens', 'https://techcrunch.com/x'), null);
+  assert.strictEqual(m('Harper raises $750,000 to expand its team', 'https://techcrunch.com/x').confidence, 'medium');
   assert.strictEqual(m('Harper launches a new product', 'https://techcrunch.com/x'), null);
   assert.strictEqual(m('Harperly raises $5M', 'https://techcrunch.com/x'), null);
 });

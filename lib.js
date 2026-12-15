@@ -837,6 +837,8 @@ function detectVersions(filename, text) {
 
   // "$12.5M", "$40 million", "$1.2B" in a headline -> dollars.
   function parseAmount(text) {
+    const full = String(text || '').match(/\$\s?(\d{1,3}(?:,\d{3}){2,})/);
+    if (full) return Number(full[1].replace(/,/g, ''));
     const m = String(text || '').match(/\$\s?(\d+(?:\.\d+)?)\s?(k|m|mm|mn|million|b|bn|billion)\b/i);
     if (!m) return null;
     const unit = m[2].toLowerCase();
@@ -848,7 +850,7 @@ function detectVersions(filename, text) {
   const ROUND_WORDS = /\b(funding|seed round|pre-seed|series [a-f]|valuation|valued at|unicorn)\b/i;
   const RAISE_VERB = /\b(raises?|raised|raising|secures?|secured|lands|closes|nabs|bags|snags|gets)\b/i;
   const NOT_FUNDING = /\b(contracts?|deals?|orders?|awards?|revenue|ARR|sales|customers?|prices?|pricing|fees?)\b/i;
-  const ROUND_AMOUNT = /[$€£]\s?\d+(?:\.\d+)?\s?(k|m|mm|mn|million|b|bn|billion)\b/i;
+  const ROUND_AMOUNT = /[$€£]\s?(\d+(?:\.\d+)?\s?(k|m|mm|mn|million|b|bn|billion)\b|\d{1,3}(,\d{3}){2,})/i;
   const isFundingHeadline = (t) => ROUND_WORDS.test(t) || (RAISE_VERB.test(t) && ROUND_AMOUNT.test(t) && !NOT_FUNDING.test(t));
 
   // Confidence that a news story (title, url) reports the company's funding, or null when it doesn't name it with a funding word.
