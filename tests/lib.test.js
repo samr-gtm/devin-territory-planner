@@ -428,10 +428,17 @@ test('parseFormD and parseAmount read amounts and dates', () => {
     + '<totalAmountSold>4200000</totalAmountSold></offeringSalesAmounts></offeringData>';
   assert.deepStrictEqual(L.parseFormD(xml), { amountSold: 4200000, amountOffered: 5000000, firstSale: '2026-10-30', industry: 'Other Technology' });
   assert.strictEqual(L.parseAmount('Acme raises $12.5M seed'), 12.5e6);
-  assert.strictEqual(L.parseAmount('Acme valued at $3.2B'), 3.2e9);
+  assert.strictEqual(L.parseAmount('Acme valued at $3.2B'), null);
   assert.strictEqual(L.parseAmount('Acme raises 40 million'), null);
   assert.strictEqual(L.parseAmount('Acme raises $750,000'), 750000);
   assert.strictEqual(L.parseAmount('Acme raises $3M at a $12,000,000 valuation'), 3e6);
+  assert.strictEqual(L.parseAmount('Acme becomes a unicorn, now valued at $3.2B'), null);
+  assert.strictEqual(L.parseAmount('Acme hits $1B valuation after raising $50M'), 5e7);
+  assert.strictEqual(L.parseAmount('Acme closes Series A at a $10M total'), 1e7);
+  assert.strictEqual(L.parseAmount('Acme lands at a $100M implied valuation'), null);
+  assert.strictEqual(L.parseAmount('Acme raises $50M as valuation doubles to $1B'), 5e7);
+  assert.strictEqual(L.parseAmount('Acme hits $2B record valuation, raises $80M'), 8e7);
+  assert.strictEqual(L.parseAmount('Acme raises $40M and valuation soars'), 4e7);
 });
 
 test('news matching: own site or YC is high, "<Company> raises" is medium, a passing mention is low', () => {
