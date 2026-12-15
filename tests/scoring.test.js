@@ -16,12 +16,16 @@ test('tiers follow the Fit/Timing thresholds', () => {
   assert.strictEqual(S.tierFor(7, 5.9, S.SCORING_CONFIG), 2);
   assert.strictEqual(S.tierFor(6.9, 6, S.SCORING_CONFIG), 2);
   assert.strictEqual(S.tierFor(6.9, 5.9, S.SCORING_CONFIG), 3);
+  // Scan (YC) rows use the lower Fit bar.
+  assert.strictEqual(S.tierFor(4, 6, S.SCORING_CONFIG, true), 1);
+  assert.strictEqual(S.tierFor(3.9, 6, S.SCORING_CONFIG, true), 2);
+  assert.strictEqual(S.tierFor(4, 5.9, S.SCORING_CONFIG, true), 2);
 });
 
-test('large legacy-heavy org with backlog and hiring is Tier 1 migration play', () => {
+test('large legacy-heavy CSV org with backlog, hiring and a recent round keeps repo/headcount Scale', () => {
   const old = '2018-06-01T00:00:00Z';
   const s = S.scoreAccount(
-    input({ eng_headcount: 3000, hiring_engineers: 'Y' }),
+    input({ eng_headcount: 3000, hiring_engineers: 'Y', recent_funding: 'Y' }),
     result({
       publicRepos: 600, activeRepos: 120, openIssues: 5400,
       languageTotals: { Java: 700, JavaScript: 300 },
@@ -32,10 +36,12 @@ test('large legacy-heavy org with backlog and hiring is Tier 1 migration play', 
       ],
       dependencies: { reposSampled: 10, checked: 120, outdated: 30, share: 0.25, examples: [] },
     }),
+    undefined,
+    Date.parse('2026-12-01'),
   );
-  assert.ok(s.fit >= 8, `fit ${s.fit}`);
-  assert.strictEqual(s.timing, 6.1);
-  assert.strictEqual(s.tier, 1);
+  assert.strictEqual(s.fit, 6.1);
+  assert.strictEqual(s.timing, 7.4);
+  assert.strictEqual(s.tier, 2);
   assert.strictEqual(s.play, 'Migration play');
   assert.match(s.pitch, /^Java-heavy, Python 2-era repos, AngularJS apps, high issue backlog → lead with Devin for version upgrades/);
   assert.ok(s.reasons.some((r) => r.group === 'Legacy' && /Java 70%/.test(r.detail)));
@@ -45,13 +51,13 @@ test('blank headcount moves its points to repo count instead of penalizing', () 
   const r = result({ publicRepos: 500 });
   const blank = S.scoreAccount(input({}), r);
   const full = S.scoreAccount(input({ eng_headcount: 2000 }), r);
-  assert.strictEqual(blank.reasons.find((x) => x.group === 'Scale').points, 4);
+  assert.strictEqual(blank.reasons.find((x) => x.group === 'Scale').points, 3);
   assert.strictEqual(blank.fit, full.fit);
 });
 
 test('hiring + funding without legacy signals is a capacity play', () => {
   const s = S.scoreAccount(input({ hiring_engineers: 'Y', recent_funding: 'Y' }), result({ publicRepos: 10, languageTotals: { Go: 1 } }));
-  assert.strictEqual(s.timing, 7);
+  assert.strictEqual(s.timing, 6);
   assert.strictEqual(s.play, 'Capacity play');
   assert.strictEqual(s.pitch, 'hiring engineers + recent funding → lead with Devin as added engineering capacity.');
 });
@@ -234,4 +240,104 @@ test('accounts at or below the threshold, or with no public repos, get no draft'
   const at = S.scoreAccount(input({}), result({ publicRepos: 10, openIssues: 150 }), { ...S.SCORING_CONFIG, outreach: { minTechDebtScore: 50 } });
   assert.strictEqual(at.techDebtScore, 50);
   assert.strictEqual(at.outreachDraft, '');
+});
+
+const NOW = Date.parse('2026-12-01T00:00:00Z');
+const ycInput = (yc, o) => input({ company: 'Acme AI', github_org: '', domain: 'acme.ai', yc: { teamSize: 40, batch: 'Summer 2024', batchDate: '2024-09-01T00:00:00.000Z', isHiring: false, ...yc }, ...o });
+
+test('YC team size scores Scale with a sweet spot instead of repos and engineers', () => {
+  const scale = (n) => S.scoreAccount(ycInput({ teamSize: n }), result({ publicRepos: 500 }), undefined, NOW).reasons.find((r) => r.group === 'Scale' && r.points !== null).points;
+  assert.deepStrictEqual([4, 10, 15, 150, 325, 500, 900].map(scale), [0, 1.5, 3, 3, 2.3, 1.5, 1.5]);
+  // CSV rows keep the repo/headcount rule.
+  assert.strictEqual(S.scoreAccount(input({}), result({ publicRepos: 500 })).reasons.find((r) => r.group === 'Scale').points, 3);
+});
+
+test('YC batch scores Funding and team size per year scores Headcount growth', () => {
+  const s = S.scoreAccount(ycInput({ batch: 'Winter 2026', batchDate: '2026-03-01T00:00:00.000Z', teamSize: 20 }), result({}), undefined, NOW);
+  const f = s.reasons.find((r) => r.group === 'Funding');
+  assert.strictEqual(f.points, 3);
+  assert.match(f.detail, /^YC Winter 2026 Demo Day 9 months ago, treated as the seed round/);
+  const g = s.reasons.find((r) => r.group === 'Headcount growth');
+  assert.strictEqual(g.points, 2);
+  assert.match(g.detail, /^about 26\.6 people a year: 20 people 0\.8 years after YC Winter 2026 \(estimate/);
+  assert.match(S.scoreAccount(ycInput({ batch: 'Fall 2026', batchDate: '2026-10-01T00:00:00.000Z' }), result({}), undefined, NOW).reasons.find((r) => r.group === 'Headcount growth').detail, /40 people 0\.2 years after YC Fall 2026, counted over at least 0\.5 years/);
+  // 24 months after Demo Day, funding has faded halfway to 0 at 36 months; 40 people in 2.2 years is 18/year.
+  const older = S.scoreAccount(ycInput({ batch: 'Fall 2024', batchDate: '2024-12-01T00:00:00.000Z' }), result({}), undefined, NOW);
+  assert.strictEqual(older.reasons.find((r) => r.group === 'Funding').points, 1.5);
+  assert.strictEqual(older.reasons.find((r) => r.group === 'Headcount growth').points, 1.6);
+  // The current batch hasn't had Demo Day yet: full funding points, growth over the 0.5-year floor.
+  const current = S.scoreAccount(ycInput({ batch: 'Winter 2027', batchDate: '2027-03-01T00:00:00.000Z', teamSize: 5 }), result({}), undefined, NOW);
+  assert.match(current.reasons.find((r) => r.group === 'Funding').detail, /current batch/);
+  assert.match(current.reasons.find((r) => r.group === 'Headcount growth').detail, /5 people before YC Winter 2027 Demo Day, counted over at least 0\.5 years/);
+  assert.strictEqual(current.reasons.find((r) => r.group === 'Headcount growth').points, 0.8);
+});
+
+test('YC hiring flag plus open engineering roles per person grade Hiring', () => {
+  const jobs = { source: 'Ashby', slug: 'acme', total: 20, engineering: 6, examples: ['Backend Engineer'], aiMentions: [] };
+  const s = S.scoreAccount(ycInput({ isHiring: true }), result({ jobs }), undefined, NOW);
+  const h = s.reasons.filter((r) => r.group === 'Hiring');
+  assert.deepStrictEqual(h.map((r) => r.points), [1, 2]);
+  assert.match(h[1].detail, /^6 open engineering roles on Ashby for a team of 40, 15 per 100 people/);
+  const flagOnly = S.scoreAccount(ycInput({ isHiring: true }), result({}), undefined, NOW);
+  assert.deepStrictEqual(flagOnly.reasons.filter((r) => r.group === 'Hiring').map((r) => r.points), [1, 0]);
+  // CSV Y still earns full points.
+  assert.strictEqual(S.scoreAccount(input({ hiring_engineers: 'Y' }), result({})).reasons.find((r) => r.group === 'Hiring').points, 3);
+});
+
+test('AI coding tool adoption adds Fit next to Tech debt, and Devin PRs flag an existing user', () => {
+  const aiTools = { reposScanned: 10, reposWithTools: 3, share: 0.3, byTool: { 'Claude Code': 2, Cursor: 1 }, examples: ['api/CLAUDE.md'] };
+  const botPrs = { total: 12, byTool: { Devin: 4, 'GitHub Copilot': 8 } };
+  const jobs = { source: 'Greenhouse', slug: 'acme', total: 5, engineering: 2, examples: [], aiMentions: [{ tool: 'Cursor', posts: 2 }] };
+  const base = S.scoreAccount(ycInput({}), result({ publicRepos: 10 }), undefined, NOW);
+  const s = S.scoreAccount(ycInput({ batch: 'Winter 2026', batchDate: '2026-03-01T00:00:00.000Z' }), result({ publicRepos: 10, aiTools, botPrs, jobs }), undefined, NOW);
+  const ai = s.reasons.filter((r) => r.group === 'AI adoption' && r.points !== null);
+  assert.deepStrictEqual(ai.map((r) => r.points), [1.5, 0.8, 0.8]);
+  assert.ok(Math.abs(s.fit - base.fit - 3) < 0.11, `${base.fit} -> ${s.fit}`);
+  assert.strictEqual(s.existingDevinUser, true);
+  assert.deepStrictEqual(s.aiTools.sort(), ['Claude Code', 'Cursor', 'Devin', 'GitHub Copilot']);
+  assert.strictEqual(s.play, 'Leverage play');
+  assert.match(s.pitch, /^Existing Devin user .*40 people, about 53\.1 added a year since YC, 2 open engineering roles, already using Claude Code and Cursor → lead with Devin as capacity/);
+});
+
+test('missing YC, job and AI data is neutral, never a penalty', () => {
+  const csv = S.scoreAccount(input({}), result({ publicRepos: 10 }), undefined, NOW);
+  const bare = S.scoreAccount(input({ domain: 'acme.ai', yc: {} }), result({ publicRepos: 10 }), undefined, NOW);
+  assert.strictEqual(csv.fit, bare.fit);
+  assert.strictEqual(csv.timing, bare.timing);
+  assert.ok(bare.reasons.some((r) => r.group === 'Headcount growth' && r.points === null));
+  assert.ok(csv.reasons.some((r) => r.group === 'AI adoption' && r.points === null && /not checked/.test(r.detail)));
+  assert.ok(!csv.reasons.some((r) => r.group === 'Hiring' && r.points === null), 'CSV rows have no job board note');
+});
+
+test('every AI coding tool pattern is a valid regex', () => {
+  S.SCORING_CONFIG.aiCodingTools.forEach((t) => assert.doesNotThrow(() => new RegExp(t.pattern), t.tool));
+});
+
+test('focus roles add Hiring within its cap, and new roles and the hiring trend show in the reasons', () => {
+  const jobs = {
+    source: 'Ashby', slug: 'acme', total: 8, engineering: 4, datedEngineering: 4, recentEngineering: 3, newRoleDays: 30, examples: [], aiMentions: [], aiPosts: [],
+    focusRoles: [{ focus: 'DevEx', title: 'DevEx Engineer', url: 'https://jobs.ashbyhq.com/acme/1' }],
+    trend: { since: '2026-11-20', from: 2, to: 4, change: 2 },
+  };
+  const s = S.scoreAccount(ycInput({ isHiring: false }), result({ jobs }), undefined, NOW);
+  const h = s.reasons.filter((r) => r.group === 'Hiring');
+  assert.match(h[1].detail, /^4 open engineering roles, 3 posted in the last 30 days on Ashby/);
+  assert.deepStrictEqual([h[2].points, h[2].detail], [0.5, 'hiring for devex: DevEx Engineer']);
+  assert.ok(h.some((r) => r.points === null && r.detail === 'hiring speeding up: 2 → 4 open engineering roles since 2026-11-20'));
+  const capped = S.scoreAccount(input({ hiring_engineers: 'Y' }), result({ jobs }));
+  assert.strictEqual(capped.reasons.filter((r) => r.group === 'Hiring' && r.points !== null).reduce((n, r) => n + r.points, 0), 3);
+});
+
+test('funding events: recent high-confidence rounds score highest, medium counts half, low is shown only', () => {
+  const ev = (days, confidence, extra = {}) => ({ source: 'SEC Form D', date: new Date(NOW - days * 864e5).toISOString().slice(0, 10), amount: 4.2e6, amountKind: 'sold', title: 'Acme AI, Inc.', url: 'https://www.sec.gov/x', confidence, why: 'test', ...extra });
+  const old = { batch: 'Winter 2022', batchDate: '2022-03-22' };
+  const pts = (events) => S.scoreAccount(ycInput(old), result({ funding: { events, checked: [], errors: [] } }), undefined, NOW).reasons.find((r) => r.group === 'Funding' && r.points !== null);
+  assert.strictEqual(pts([ev(30, 'high')]).points, 3);
+  assert.match(pts([ev(30, 'high')]).detail, /^SEC Form D: Acme AI, Inc\. sold \$4\.2M, .* \(high confidence: test\), 30 days ago/);
+  assert.ok(Math.abs(pts([ev(227.5, 'high')]).points - 1.5) < 0.01);
+  assert.strictEqual(pts([ev(30, 'medium')]).points, 1.5);
+  assert.strictEqual(pts([ev(400, 'high')]).points, 0);
+  const low = S.scoreAccount(ycInput(old), result({ funding: { events: [ev(10, 'low')], checked: [], errors: [] } }), undefined, NOW);
+  assert.ok(low.reasons.some((r) => r.group === 'Funding' && r.points === null && /^possible match, not scored/.test(r.detail)));
+  assert.strictEqual(low.reasons.find((r) => r.group === 'Funding' && r.points !== null).points, 0);
 });

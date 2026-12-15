@@ -583,6 +583,356 @@ function detectVersions(filename, text) {
     return out;
   }
 
+  // ---------- Discovery (YC directory) and enrichment ----------
+
+  function hostOf(url) {
+    const s = String(url || '').trim();
+    if (!s) return '';
+    try { return new URL(/^https?:\/\//i.test(s) ? s : `https://${s}`).hostname.replace(/^www\./, '').toLowerCase(); } catch (e) { return ''; }
+  }
+
+  const finite = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+
+  // YC directory (community mirror of ycombinator.com/companies, refreshed daily): one JSON list per tag, CORS-enabled.
+  const YC_API = 'https://yc-oss.github.io/api/tags/';
+  const YC_TAGS = ['artificial-intelligence', 'machine-learning', 'generative-ai', 'ai', 'ai-assistant'];
+  // Demo Day month of each batch season, when YC companies typically raise their seed round.
+  const YC_DEMO_MONTH = { winter: 3, spring: 6, summer: 9, fall: 12 };
+
+  // "Summer 2024" -> 2024-09-01 (that batch's Demo Day), or null.
+  function ycBatchDate(batch) {
+    const m = /^(winter|spring|summer|fall)\s+(\d{4})$/i.exec(String(batch || '').trim());
+    if (!m) return null;
+    return new Date(Date.UTC(Number(m[2]), YC_DEMO_MONTH[m[1].toLowerCase()] - 1, 1)).toISOString();
+  }
+
+  function companyFromYc(x) {
+    const domain = hostOf(x.website);
+    return {
+      company: x.name || domain,
+      github_org: '',
+      eng_headcount: null,
+      hiring_engineers: '',
+      recent_funding: '',
+      notes: x.one_liner || '',
+      domain,
+      yc: {
+        id: x.id,
+        slug: x.slug || '',
+        teamSize: finite(x.team_size),
+        batch: x.batch || '',
+        batchDate: ycBatchDate(x.batch),
+        stage: x.stage || '',
+        isHiring: x.isHiring === true,
+        website: x.website || '',
+        url: x.url || (x.slug ? `https://www.ycombinator.com/companies/${x.slug}` : ''),
+        location: x.all_locations || '',
+      },
+    };
+  }
+
+  // Active US companies from the tag lists, deduplicated, with a website and a team of minTeam..maxTeam people.
+  // Fields Scan uses from a YC directory entry; the full tag lists are several MB.
+  const YC_FIELDS = ['id', 'name', 'slug', 'website', 'one_liner', 'team_size', 'batch', 'stage', 'status', 'isHiring', 'regions', 'all_locations', 'url'];
+
+  // The tag lists reduced to the entries ycCandidates could ever keep (any team size), with only YC_FIELDS: what Scan caches and the nightly scan publishes.
+  function ycDirectory(lists) {
+    const keepIds = new Set(ycCandidates(lists, { minTeam: 1 }).map((c) => c.yc.id));
+    const byId = new Map();
+    for (const list of lists) {
+      for (const x of list || []) {
+        if (x && keepIds.has(x.id) && !byId.has(x.id)) byId.set(x.id, Object.fromEntries(YC_FIELDS.map((k) => [k, x[k]])));
+      }
+    }
+    return [...byId.values()];
+  }
+
+  function ycCandidates(lists, opts) {
+    const o = { minTeam: 1, maxTeam: 500, region: 'United States of America', ...opts };
+    const byId = new Map();
+    for (const list of lists) for (const x of list || []) if (x && x.id != null && !byId.has(x.id)) byId.set(x.id, x);
+    const seen = new Set();
+    const out = [];
+    for (const x of byId.values()) {
+      const size = finite(x.team_size);
+      if (x.status !== 'Active' || !size || size < o.minTeam || size > o.maxTeam) continue;
+      if (!(x.regions || []).includes(o.region)) continue;
+      const c = companyFromYc(x);
+      if (!c.domain || seen.has(c.domain)) continue;
+      seen.add(c.domain);
+      out.push(c);
+    }
+    return out;
+  }
+
+  // Login guesses for a company's GitHub org: domain label, then the name squashed and hyphenated.
+  function orgCandidates(company, domain) {
+    const label = hostOf(domain).split('.')[0] || '';
+    const words = String(company || '').toLowerCase().replace(/\b(inc|llc|ltd|corp|co|corporation|technologies|labs?|ai)\b\.?/g, ' ').match(/[a-z0-9]+/g) || [];
+    const out = [label, words.join(''), words.join('-'), `${label}ai`, `${label}-ai`, `${label}hq`];
+    return [...new Set(out.filter((x) => /^[a-z0-9](?:[a-z0-9-]{0,38})$/.test(x)))];
+  }
+
+  // The GitHub org whose profile website is on the company's domain (GitHub /users/{login} responses). Name matches alone don't count.
+  function matchGithubOrg(domain, profiles) {
+    const d = hostOf(domain);
+    if (!d) return null;
+    const hit = (profiles || []).find((p) => {
+      if (!p || p.type !== 'Organization') return false;
+      const h = hostOf(p.blog);
+      return h === d || h.endsWith(`.${d}`) || d.endsWith(`.${h}`) && h.includes('.');
+    });
+    return hit ? hit.login : null;
+  }
+
+  // Public job-board APIs that allow browser calls. Each maps its response to { title, department, text }.
+  const JOB_BOARDS = [
+    {
+      name: 'Greenhouse',
+      url: (slug) => `https://boards-api.greenhouse.io/v1/boards/${slug}/jobs?content=true`,
+      jobs: (d) => (d && Array.isArray(d.jobs) ? d.jobs.map((j) => ({
+        title: j.title || '', department: (j.departments || []).map((x) => x.name).join(' '), text: j.content || '',
+        url: j.absolute_url || '', postedAt: j.first_published || j.updated_at || null,
+      })) : null),
+    },
+    {
+      name: 'Lever',
+      url: (slug) => `https://api.lever.co/v0/postings/${slug}?mode=json`,
+      jobs: (d) => (Array.isArray(d) ? d.map((j) => ({
+        title: j.text || '',
+        department: [j.categories && j.categories.department, j.categories && j.categories.team].filter(Boolean).join(' '),
+        text: [j.descriptionPlain, j.additionalPlain, (j.lists || []).map((l) => l.content).join(' ')].filter(Boolean).join(' '),
+        url: j.hostedUrl || '', postedAt: Number.isFinite(j.createdAt) ? new Date(j.createdAt).toISOString() : null,
+      })) : null),
+    },
+    {
+      name: 'Ashby',
+      url: (slug) => `https://api.ashbyhq.com/posting-api/job-board/${slug}`,
+      jobs: (d) => (d && Array.isArray(d.jobs) ? d.jobs.filter((j) => j.isListed !== false).map((j) => ({
+        title: j.title || '', department: [j.department, j.team].filter(Boolean).join(' '), text: j.descriptionPlain || '',
+        url: j.jobUrl || '', postedAt: j.publishedAt || null,
+      })) : null),
+    },
+  ];
+
+  const ENG_TITLE = /\b(engineer(ing)?|developer|software|swe|sre|devops|programmer|technical staff|architect)\b/i;
+  const NON_ENG_TITLE = /\b(sales|solutions?|customer|support|success|recruit(er|ing)?|account|partner(ships)?|marketing|legal|finance)\b/i;
+  function isEngineeringJob(job) {
+    const title = job.title || '';
+    if (NON_ENG_TITLE.test(title)) return false;
+    return ENG_TITLE.test(title) || /\bengineering\b/i.test(job.department || '');
+  }
+
+  // Names of tools (from SCORING_CONFIG.aiCodingTools) whose `pattern` appears in the text.
+  function aiToolMentions(text, tools) {
+    const s = String(text || '');
+    return (tools || []).filter((t) => t.pattern && new RegExp(t.pattern).test(s)).map((t) => t.tool);
+  }
+
+  const postedTime = (j) => { const t = Date.parse(j.postedAt || ''); return Number.isFinite(t) ? t : null; };
+  const jobLink = (j) => ({ title: j.title, url: /^https:\/\//.test(j.url || '') ? j.url : '', postedAt: j.postedAt || null });
+
+  // opts: { focus: SCORING_CONFIG.hiringFocus, newRoleDays, now }. Titles and links are kept so the reasons can be checked.
+  function summarizeJobs(source, slug, jobs, tools, opts) {
+    const o = { focus: [], newRoleDays: 30, now: Date.now(), ...opts };
+    const eng = jobs.filter(isEngineeringJob);
+    const dated = eng.filter((j) => postedTime(j) !== null);
+    const recent = dated.filter((j) => postedTime(j) >= o.now - o.newRoleDays * 86400000);
+    const newestFirst = eng.slice().sort((a, b) => (postedTime(b) || 0) - (postedTime(a) || 0));
+    const focusRoles = [];
+    for (const j of newestFirst) {
+      const f = o.focus.find((x) => new RegExp(x.pattern, 'i').test(j.title));
+      if (f && focusRoles.length < 5) focusRoles.push({ ...jobLink(j), focus: f.focus });
+    }
+    const mentions = new Map();
+    const aiPosts = [];
+    for (const j of jobs) {
+      const found = aiToolMentions(`${j.title} ${j.text}`, tools);
+      found.forEach((t) => mentions.set(t, (mentions.get(t) || 0) + 1));
+      if (found.length && aiPosts.length < 5) aiPosts.push({ ...jobLink(j), tools: found });
+    }
+    return {
+      source, slug, total: jobs.length, engineering: eng.length,
+      // Posting dates: how many engineering roles have one, and how many of those are new.
+      datedEngineering: dated.length, recentEngineering: recent.length, newRoleDays: o.newRoleDays,
+      examples: newestFirst.slice(0, 3).map((j) => j.title),
+      roles: newestFirst.slice(0, 10).map(jobLink),
+      focusRoles,
+      aiMentions: [...mentions.entries()].sort((a, b) => b[1] - a[1]).map(([tool, posts]) => ({ tool, posts })),
+      aiPosts,
+    };
+  }
+
+  // First public job board found for the company, trying slugs from the domain, the name and opts.slugs.
+  // io.fetchJson(url) -> json | null on 404. Returns null if none.
+  async function findJobBoard(company, domain, io, tools, opts) {
+    const label = hostOf(domain).split('.')[0] || '';
+    const words = String(company || '').toLowerCase().match(/[a-z0-9]+/g) || [];
+    const extra = ((opts && opts.slugs) || []).map((x) => String(x || '').toLowerCase());
+    const slugs = [...new Set([label, words.join(''), words.join('-'), ...extra].filter((x) => /^[a-z0-9][a-z0-9-]*$/.test(x)))];
+    // A board with no open postings still exists (unknown slugs return 404), so it is used when no board has postings;
+    // that way a company that stops hiring records 0 roles instead of "no board".
+    let empty = null;
+    for (const slug of slugs) {
+      for (const board of JOB_BOARDS) {
+        let data;
+        try { data = await io.fetchJson(board.url(slug)); } catch (e) { if (e.name === 'AbortError') throw e; continue; }
+        const jobs = data && board.jobs(data);
+        if (jobs && jobs.length) return summarizeJobs(board.name, slug, jobs, tools, opts);
+        if (jobs && !empty) empty = { board, slug };
+      }
+    }
+    return empty ? summarizeJobs(empty.board.name, empty.slug, [], tools, opts) : null;
+  }
+
+
+  // ---------- Funding: SEC Form D filings and news stories ----------
+
+  const LEGAL_SUFFIX = /\b(inc|incorporated|llc|l l c|corp|corporation|co|company|ltd|limited|lp|pbc|plc)\b\.?\s*$/;
+  // Investor vehicles named after a company (e.g. "Acme SPV I, a Series of ... LLC") are evidence of a round, but not the company's own filing.
+  const SPV_RE = /\b(a series of|spv|fund|ventures?|capital|partners|holdings|roll ?up vehicles?|investors?|opportunit(y|ies))\b/i;
+
+  // "Acme AI, Inc. (CIK 0001234567)" -> "acme ai"
+  function normalizeEntity(name) {
+    let s = String(name || '').toLowerCase().replace(/\(cik [^)]*\)/g, '').replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, ' ').trim();
+    for (let i = 0; i < 2; i++) s = s.replace(LEGAL_SUFFIX, '').trim();
+    return s;
+  }
+
+  // YC all_locations "San Francisco, CA, USA; New York, NY, USA" -> [{ city: 'san francisco', state: 'ca' }, ...]
+  function placesOf(locations) {
+    return String(locations || '').split(';').map((p) => p.split(',').map((x) => x.trim().toLowerCase())).filter((p) => p[0]).map((p) => ({ city: p[0], state: p[1] || '' }));
+  }
+
+  // Confidence that a Form D search hit (efts.sec.gov _source) is the company's own filing, or null when it isn't about the company.
+  // high: issuer name and city match; medium: name matches and the address is in the same state, or a Delaware registered agent;
+  // low (shown, not scored): name matches but the address is elsewhere, or an investor vehicle named after the company.
+  function matchFormD(src, company, locations) {
+    const issuer = String((src.display_names || [])[0] || '').replace(/\s*\(CIK [^)]*\)\s*$/i, '').trim();
+    const want = normalizeEntity(company);
+    const got = normalizeEntity(issuer);
+    const where = String((src.biz_locations || [])[0] || '');
+    const base = { issuer, where };
+    if (!want || !got) return null;
+    if (got !== want) {
+      return SPV_RE.test(issuer) && got.startsWith(`${want} `)
+        ? { ...base, confidence: 'low', why: 'an investor vehicle named after the company, not its own filing' } : null;
+    }
+    const [city, state] = where.split(',').map((x) => x.trim().toLowerCase());
+    const places = placesOf(locations);
+    if (places.some((p) => p.city === city && (!p.state || p.state === state))) return { ...base, confidence: 'high', why: `name and city (${where}) match` };
+    if (places.some((p) => p.state && p.state === state)) return { ...base, confidence: 'medium', why: `name matches; ${where} is in the same state` };
+    if (state === 'de' && !places.some((p) => p.state === 'de')) return { ...base, confidence: 'medium', why: `name matches; ${where} is a Delaware registered-agent address` };
+    return { ...base, confidence: 'low', why: `name matches, but the filing address ${where || '(none)'} isn't where the company is` };
+  }
+
+  // Amounts and date from a Form D primary_doc.xml.
+  function parseFormD(xml) {
+    const s = String(xml || '');
+    const tag = (t) => { const m = s.match(new RegExp(`<${t}>\\s*([^<]*?)\\s*</${t}>`)); return m ? m[1] : null; };
+    const num = (t) => { const v = Number(tag(t)); return Number.isFinite(v) && v > 0 ? v : null; };
+    const first = s.match(/<dateOfFirstSale>\s*<value>\s*(\d{4}-\d{2}-\d{2})/);
+    return { amountSold: num('totalAmountSold'), amountOffered: num('totalOfferingAmount'), firstSale: first ? first[1] : null, industry: tag('industryGroupType') };
+  }
+
+  // "$12.5M", "$40 million", "$1.2B" in a headline -> dollars.
+  function parseAmount(text) {
+    // The first dollar amount in a headline is the round; a later one is usually the valuation.
+    const m = String(text || '').match(/\$\s?(?:(\d{1,3}(?:,\d{3})+)|(\d+(?:\.\d+)?)\s?(k|m|mm|mn|million|b|bn|billion)\b)/i);
+    if (!m) return null;
+    if (m[1]) return Number(m[1].replace(/,/g, ''));
+    const unit = m[3].toLowerCase();
+    return Number(m[2]) * (unit === 'k' ? 1e3 : unit.startsWith('b') ? 1e9 : 1e6);
+  }
+
+  // A funding headline names a round or valuation, or pairs a raise verb with a $, € or £ amount in K/M/B ("raises prices" doesn't count).
+  // Only dollar amounts are recorded (parseAmount).
+  const ROUND_WORDS = /\b(funding|seed round|pre-seed|series [a-f]|valuation|valued at|unicorn)\b/i;
+  const RAISE_VERB = /\b(raises?|raised|raising|secures?|secured|lands|closes|nabs|bags|snags|gets)\b/i;
+  const NOT_FUNDING = /\b(contracts?|deals?|orders?|awards?|revenue|ARR|sales|customers?|prices?|pricing|fees?|fines?|penalt(?:y|ies)|settlements?|lawsuits?)\b/i;
+  const ROUND_AMOUNT = /[$€£]\s?(\d+(?:\.\d+)?\s?(k|m|mm|mn|million|b|bn|billion)\b|\d{1,3}(,\d{3})+)/i;
+  const isFundingHeadline = (t) => ROUND_WORDS.test(t) || (RAISE_VERB.test(t) && ROUND_AMOUNT.test(t) && !NOT_FUNDING.test(t));
+
+  // Confidence that a news story (title, url) reports the company's funding, or null when it doesn't name it with a funding word.
+  // high: the story is on the company's site, or the title also names its domain or YC; medium: the headline opens with
+  // "<Company> raises/secures/..."; low (shown, not scored): the name appears somewhere in a funding headline.
+  function matchNewsStory(story, company, domain) {
+    const title = String(story.title || '');
+    const name = String(company || '').trim();
+    if (!name || !isFundingHeadline(title)) return null;
+    const esc = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (!new RegExp(`(^|[^A-Za-z0-9])${esc}([^A-Za-z0-9]|$)`, 'i').test(title)) return null;
+    const host = hostOf(domain);
+    const storyHost = hostOf(story.url || '');
+    if (host && (storyHost === host || storyHost.endsWith(`.${host}`))) return { confidence: 'high', why: `published on ${host}` };
+    if ((host && title.toLowerCase().includes(host)) || /\b(YC|Y Combinator)\b/.test(title)) return { confidence: 'high', why: 'headline names the company and YC or its domain' };
+    if (new RegExp(`^${esc}(,? (Inc|AI))?\\s+(raises|raised|secures|lands|closes|announces|gets|nabs|bags|snags)\\b`, 'i').test(title)) {
+      return { confidence: 'medium', why: 'headline opens with the company raising' };
+    }
+    return { confidence: 'low', why: 'name appears in a funding headline; could be another company' };
+  }
+
+  // Hiring snapshots: history[key] = [[day, engineeringRoles, newRoles, totalRoles], ...], one per day, oldest first.
+  // Compares against the latest snapshot at least minDays old: { since, from, to, change }, or null.
+  function hiringTrend(rows, jobs, now, minDays = 7) {
+    const cutoff = now - minDays * 86400000;
+    for (let i = (rows || []).length - 1; i >= 0; i--) {
+      if (Date.parse(rows[i][0]) <= cutoff) return { since: rows[i][0], from: rows[i][1], to: jobs.engineering, change: jobs.engineering - rows[i][1] };
+    }
+    return null;
+  }
+
+  // Saves today's snapshot for key (replacing an earlier one from today) and returns the trend against older ones.
+  function recordHiringSnapshot(history, key, jobs, now, keep = 120) {
+    const day = new Date(now).toISOString().slice(0, 10);
+    const rows = history[key] || (history[key] = []);
+    const trend = hiringTrend(rows, jobs, now);
+    const snap = [day, jobs.engineering, jobs.datedEngineering ? jobs.recentEngineering : null, jobs.total];
+    if (rows.length && rows[rows.length - 1][0] === day) rows[rows.length - 1] = snap;
+    else rows.push(snap);
+    if (rows.length > keep) rows.splice(0, rows.length - keep);
+    return trend;
+  }
+
+  // AI coding tool config files (CLAUDE.md, .cursorrules, ...) in the most recently pushed repos.
+  // io: { fetchText(url) -> text | null on 404, now }.
+  async function scanAiTools(repos, io, tools, maxRepos) {
+    const cutoff = (io.now || Date.now()) - ACTIVE_WINDOW_DAYS * 86400000;
+    const sample = repos
+      .filter((r) => !r.fork && !r.archived && r.size > 0 && r.pushed_at && Date.parse(r.pushed_at) >= cutoff)
+      .sort((a, b) => Date.parse(b.pushed_at) - Date.parse(a.pushed_at))
+      .slice(0, maxRepos || 10);
+    const files = [];
+    (tools || []).forEach((t) => (t.files || []).forEach((f) => files.push({ file: f, tool: t.tool })));
+    const byTool = {};
+    const examples = [];
+    let withTools = 0;
+    await pool(sample, 4, async (repo) => {
+      const found = new Set();
+      await pool(files, 4, async ({ file, tool }) => {
+        try {
+          const text = await io.fetchText(`https://raw.githubusercontent.com/${repo.full_name}/${encodeURI(repo.default_branch || 'HEAD')}/${file}`);
+          if (text !== null) { found.add(tool); if (examples.length < 3) examples.push(`${repo.name}/${file}`); }
+        } catch (e) { if (e.name === 'AbortError') throw e; }
+      });
+      if (found.size) withTools++;
+      found.forEach((t) => { byTool[t] = (byTool[t] || 0) + 1; });
+    });
+    return { reposScanned: sample.length, reposWithTools: withTools, share: sample.length ? withTools / sample.length : 0, byTool, examples };
+  }
+
+  // PRs opened by AI coding agents, from one GitHub search: { total, byTool: { Devin: 3 } }. items: search result items.
+  function countBotPrs(items, total, tools) {
+    const byLogin = new Map();
+    (tools || []).forEach((t) => (t.bots || []).forEach((b) => byLogin.set(`${b}[bot]`, t.tool)));
+    const byTool = {};
+    for (const it of items || []) {
+      const tool = byLogin.get(it.user && it.user.login);
+      if (tool) byTool[tool] = (byTool[tool] || 0) + 1;
+    }
+    return { total: total || 0, byTool, sampled: (items || []).length };
+  }
+
   function nextPageUrl(linkHeader) {
     const m = /<([^>]+)>;\s*rel="next"/.exec(linkHeader || '');
     return m ? m[1] : null;
@@ -617,5 +967,30 @@ function detectVersions(filename, text) {
     parseManifest,
     latestFromDepsDev,
     summarizeDependencies,
+    hostOf,
+    YC_API,
+    YC_TAGS,
+    ycBatchDate,
+    companyFromYc,
+    ycCandidates,
+    ycDirectory,
+    orgCandidates,
+    matchGithubOrg,
+    JOB_BOARDS,
+    isEngineeringJob,
+    aiToolMentions,
+    summarizeJobs,
+    findJobBoard,
+    normalizeEntity,
+    placesOf,
+    matchFormD,
+    parseFormD,
+    parseAmount,
+    matchNewsStory,
+    summarizeJobs,
+    hiringTrend,
+    recordHiringSnapshot,
+    scanAiTools,
+    countBotPrs,
   };
 });

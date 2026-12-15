@@ -278,3 +278,182 @@ test('restoreResults keeps fresh saved results, revives dates and drops stale or
     assert.strictEqual(L.restoreResults(bad, now, day).size, 0, String(bad));
   }
 });
+
+const SCORING = require('../scoring.js').SCORING_CONFIG;
+
+const yc = (o) => ({ id: 1, name: 'Acme AI', website: 'https://www.acme.ai/', team_size: 40, batch: 'Summer 2024', stage: 'Early', status: 'Active', isHiring: true, regions: ['United States of America', 'America / Canada'], slug: 'acme-ai', one_liner: 'Agents for X', ...o });
+
+test('ycBatchDate maps a batch to its Demo Day month', () => {
+  assert.strictEqual(L.ycBatchDate('Summer 2024'), '2024-09-01T00:00:00.000Z');
+  assert.strictEqual(L.ycBatchDate('winter 2026'), '2026-03-01T00:00:00.000Z');
+  assert.strictEqual(L.ycBatchDate('Fall 2025'), '2025-12-01T00:00:00.000Z');
+  assert.strictEqual(L.ycBatchDate('IK12'), null);
+  assert.strictEqual(L.ycBatchDate(undefined), null);
+});
+
+test('companyFromYc maps a directory entry to a planner row', () => {
+  const c = L.companyFromYc(yc({}));
+  assert.strictEqual(c.company, 'Acme AI');
+  assert.strictEqual(c.github_org, '');
+  assert.strictEqual(c.domain, 'acme.ai');
+  assert.strictEqual(c.notes, 'Agents for X');
+  assert.deepStrictEqual([c.yc.teamSize, c.yc.batch, c.yc.isHiring, c.yc.url], [40, 'Summer 2024', true, 'https://www.ycombinator.com/companies/acme-ai']);
+});
+
+test('ycCandidates keeps active US companies in the team-size range, deduplicated', () => {
+  const lists = [
+    [yc({}), yc({ id: 2, name: 'Tiny', website: 'tiny.ai', team_size: 3 }), yc({ id: 3, name: 'Gone', website: 'gone.ai', status: 'Inactive' })],
+    [yc({}), yc({ id: 4, name: 'Big', website: 'big.ai', team_size: 900 }), yc({ id: 5, name: 'EU', website: 'eu.ai', regions: ['Europe'] }),
+      yc({ id: 6, name: 'No site', website: '' }), yc({ id: 7, name: 'Acme dupe', website: 'acme.ai' }), yc({ id: 8, name: 'Unknown size', website: 'u.ai', team_size: null })],
+  ];
+  assert.deepStrictEqual(L.ycCandidates(lists, { minTeam: 10 }).map((c) => c.company), ['Acme AI']);
+  assert.deepStrictEqual(L.ycCandidates(lists, {}).map((c) => c.company), ['Acme AI', 'Tiny']);
+});
+
+test('GitHub org match needs the org website on the company domain', () => {
+  const profiles = [
+    { login: 'acme', type: 'Organization', blog: 'https://acme.com' },
+    { login: 'acme-ai', type: 'Organization', blog: 'www.acme.ai/' },
+  ];
+  assert.strictEqual(L.matchGithubOrg('acme.ai', profiles), 'acme-ai');
+  assert.strictEqual(L.matchGithubOrg('acme.io', profiles), null);
+  assert.strictEqual(L.matchGithubOrg('acme.ai', [{ login: 'acme', type: 'User', blog: 'acme.ai' }]), null);
+  assert.deepStrictEqual(L.orgCandidates('Hugging Face, Inc.', 'huggingface.co').slice(0, 2), ['huggingface', 'hugging-face']);
+});
+
+test('engineering roles exclude sales and support engineers', () => {
+  const titles = ['Senior Software Engineer', 'Member of Technical Staff', 'Solutions Engineer', 'Sales Engineer', 'Account Executive', 'ML Researcher'];
+  assert.deepStrictEqual(titles.filter((title) => L.isEngineeringJob({ title, department: '' })), ['Senior Software Engineer', 'Member of Technical Staff']);
+  assert.ok(L.isEngineeringJob({ title: 'Research Scientist', department: 'Engineering' }));
+});
+
+test('job boards: first board with jobs wins; AI tool mentions are counted per post', async () => {
+  const io = {
+    fetchJson: async (url) => {
+      if (url.startsWith('https://api.ashbyhq.com/posting-api/job-board/acme')) {
+        return { jobs: [
+          { title: 'Backend Engineer', department: 'Engineering', descriptionPlain: 'We use Cursor and Claude Code daily.' },
+          { title: 'Frontend Engineer', department: 'Engineering', descriptionPlain: 'Experience with GitHub Copilot is a plus.' },
+          { title: 'Account Executive', department: 'Sales', descriptionPlain: 'cursor-free role' },
+          { title: 'Hidden', isListed: false, descriptionPlain: '' },
+        ] };
+      }
+      return null;
+    },
+  };
+  const j = await L.findJobBoard('Acme AI', 'acme.ai', io, SCORING.aiCodingTools);
+  assert.strictEqual(j.source, 'Ashby');
+  assert.strictEqual(j.total, 3);
+  assert.strictEqual(j.engineering, 2);
+  assert.deepStrictEqual(j.aiMentions.map((m) => m.tool).sort(), ['Claude Code', 'Cursor', 'GitHub Copilot']);
+  assert.strictEqual(await L.findJobBoard('Nobody', 'nobody.ai', { fetchJson: async () => null }, SCORING.aiCodingTools), null);
+});
+
+test('scanAiTools finds tool config files in recently pushed repos only', async () => {
+  const now = Date.parse('2026-12-01');
+  const repo = (name, pushed, o) => ({ name, full_name: `acme/${name}`, default_branch: 'main', size: 10, pushed_at: pushed, ...o });
+  const repos = [repo('api', '2026-11-20'), repo('web', '2026-11-10'), repo('old', '2023-01-01'), repo('fork', '2026-11-25', { fork: true })];
+  const files = new Set(['https://raw.githubusercontent.com/acme/api/main/CLAUDE.md', 'https://raw.githubusercontent.com/acme/api/main/AGENTS.md', 'https://raw.githubusercontent.com/acme/old/main/.cursorrules']);
+  const s = await L.scanAiTools(repos, { now, fetchText: async (url) => (files.has(url) ? 'x' : null) }, SCORING.aiCodingTools, 10);
+  assert.strictEqual(s.reposScanned, 2);
+  assert.strictEqual(s.reposWithTools, 1);
+  assert.deepStrictEqual(s.byTool, { 'Claude Code': 1, Codex: 1 });
+});
+
+test('countBotPrs groups agent PRs by tool', () => {
+  const items = [{ user: { login: 'devin-ai-integration[bot]' } }, { user: { login: 'copilot-swe-agent[bot]' } }, { user: { login: 'devin-ai-integration[bot]' } }, { user: { login: 'someone' } }];
+  assert.deepStrictEqual(L.countBotPrs(items, 4, SCORING.aiCodingTools), { total: 4, byTool: { Devin: 2, 'GitHub Copilot': 1 }, sampled: 4 });
+});
+
+test('ycDirectory keeps only candidates, once each, with the fields Scan uses', () => {
+  const lists = [[yc({ long_description: 'x'.repeat(1000) }), yc({ id: 3, name: 'Gone', website: 'gone.ai', status: 'Inactive' })], [yc({})]];
+  const d = L.ycDirectory(lists);
+  assert.strictEqual(d.length, 1);
+  assert.strictEqual(d[0].long_description, undefined);
+  assert.deepStrictEqual(L.ycCandidates([d], {}).map((c) => c.company), ['Acme AI']);
+});
+
+test('job boards: new roles, focus roles and AI tool posts keep titles and links', async () => {
+  const now = Date.parse('2026-12-13T12:00:00Z');
+  const io = {
+    fetchJson: async (url) => (url === 'https://api.lever.co/v0/postings/acme?mode=json' ? [
+      { text: 'Senior Platform Engineer', categories: { team: 'Engineering' }, descriptionPlain: 'We pair with Claude Code and Devin.', hostedUrl: 'https://jobs.lever.co/acme/1', createdAt: Date.parse('2026-12-01') },
+      { text: 'Developer Productivity Engineer', categories: { team: 'Engineering' }, descriptionPlain: '', hostedUrl: 'https://jobs.lever.co/acme/2', createdAt: Date.parse('2026-09-01') },
+      { text: 'Backend Engineer', categories: { team: 'Engineering' }, descriptionPlain: 'Build our AI copilot for lawyers. Experience with AI coding tools a plus.', hostedUrl: 'https://jobs.lever.co/acme/3', createdAt: Date.parse('2026-12-10') },
+      { text: 'Account Executive', categories: { team: 'Sales' }, descriptionPlain: 'Devin from sales will onboard you.', hostedUrl: 'https://jobs.lever.co/acme/4', createdAt: Date.parse('2026-12-10') },
+    ] : null),
+  };
+  const j = await L.findJobBoard('Acme', '', io, SCORING.aiCodingTools, { focus: SCORING.hiringFocus, newRoleDays: 30, now });
+  assert.strictEqual(j.source, 'Lever');
+  assert.deepStrictEqual([j.engineering, j.datedEngineering, j.recentEngineering], [3, 3, 2]);
+  assert.deepStrictEqual(j.focusRoles.map((x) => [x.focus, x.title, x.url]), [
+    ['Platform engineering', 'Senior Platform Engineer', 'https://jobs.lever.co/acme/1'],
+    ['Developer productivity', 'Developer Productivity Engineer', 'https://jobs.lever.co/acme/2'],
+  ]);
+  // "AI copilot" is not GitHub Copilot, and Devin as a first name is not the tool.
+  assert.deepStrictEqual(j.aiPosts.map((x) => [x.title, x.tools]), [
+    ['Senior Platform Engineer', ['Claude Code', 'Devin']],
+    ['Backend Engineer', ['AI coding tools']],
+  ]);
+  assert.strictEqual(j.roles[0].title, 'Backend Engineer');
+});
+
+test('hiring snapshots: one per day, trend against the latest one at least a week old', () => {
+  const h = {};
+  const day = (d) => Date.parse(`${d}T12:00:00Z`);
+  assert.strictEqual(L.recordHiringSnapshot(h, 'k', { engineering: 4, total: 6 }, day('2026-12-01')), null);
+  assert.strictEqual(L.recordHiringSnapshot(h, 'k', { engineering: 5, total: 7 }, day('2026-12-05')), null);
+  L.recordHiringSnapshot(h, 'k', { engineering: 6, total: 8, datedEngineering: 6, recentEngineering: 2 }, day('2026-12-05'));
+  assert.deepStrictEqual(h.k, [['2026-12-01', 4, null, 6], ['2026-12-05', 6, 2, 8]]);
+  assert.deepStrictEqual(L.recordHiringSnapshot(h, 'k', { engineering: 9, total: 12 }, day('2026-12-13')), { since: '2026-12-05', from: 6, to: 9, change: 3 });
+});
+
+test('Form D matching: name plus city is high, Delaware agent is medium, elsewhere or an SPV is low, other names are ignored', () => {
+  const loc = 'San Francisco, CA, USA';
+  const hit = (name, where) => ({ display_names: [`${name}  (CIK 0001234567)`], biz_locations: [where] });
+  assert.strictEqual(L.normalizeEntity('Acme AI, Inc. (CIK 0001)'), 'acme ai');
+  assert.strictEqual(L.matchFormD(hit('ACME AI, INC.', 'San Francisco, CA'), 'Acme AI', loc).confidence, 'high');
+  assert.strictEqual(L.matchFormD(hit('Acme AI Inc', 'Wilmington, DE'), 'Acme AI', loc).confidence, 'medium');
+  assert.strictEqual(L.matchFormD(hit('Acme AI Inc', 'Los Angeles, CA'), 'Acme AI', loc).confidence, 'medium');
+  assert.strictEqual(L.matchFormD(hit('Acme AI LLC', 'Austin, TX'), 'Acme AI', loc).confidence, 'low');
+  assert.strictEqual(L.matchFormD(hit('Acme AI SPV I, a Series of CGF2026 LLC', 'Claymont, DE'), 'Acme AI', loc).confidence, 'low');
+  assert.strictEqual(L.matchFormD(hit('Acme Robotics Inc', 'San Francisco, CA'), 'Acme AI', loc), null);
+  // A fund that only mentions the name (here as a series label) is ignored.
+  assert.strictEqual(L.matchFormD(hit('Nucleation Capital, LP - Acme AI', 'Claymont, DE'), 'Acme AI', loc), null);
+});
+
+test('parseFormD and parseAmount read amounts and dates', () => {
+  const xml = '<offeringData><industryGroup><industryGroupType>Other Technology</industryGroupType></industryGroup><typesOfSecuritiesOffered/>'
+    + '<dateOfFirstSale><value>2026-10-30</value></dateOfFirstSale><offeringSalesAmounts><totalOfferingAmount>5000000</totalOfferingAmount>'
+    + '<totalAmountSold>4200000</totalAmountSold></offeringSalesAmounts></offeringData>';
+  assert.deepStrictEqual(L.parseFormD(xml), { amountSold: 4200000, amountOffered: 5000000, firstSale: '2026-10-30', industry: 'Other Technology' });
+  assert.strictEqual(L.parseAmount('Acme raises $12.5M seed'), 12.5e6);
+  assert.strictEqual(L.parseAmount('Acme valued at $3.2B'), 3.2e9);
+  assert.strictEqual(L.parseAmount('Acme raises 40 million'), null);
+  assert.strictEqual(L.parseAmount('Acme raises $750,000'), 750000);
+  assert.strictEqual(L.parseAmount('Acme raises $3M at a $12,000,000 valuation'), 3e6);
+});
+
+test('news matching: own site or YC is high, "<Company> raises" is medium, a passing mention is low', () => {
+  const m = (title, url, name = 'Harper') => L.matchNewsStory({ title, url }, name, 'harper.co');
+  assert.strictEqual(m('Harper raises $47M', 'https://harper.co/blog/series-a').confidence, 'high');
+  assert.strictEqual(m('Harper (YC W25) raises $47M Series A', 'https://techcrunch.com/x').confidence, 'high');
+  assert.strictEqual(m('Harper raises $47M for AI insurance brokerage', 'https://techcrunch.com/x').confidence, 'medium');
+  assert.strictEqual(m('Roman Harper raises $2M for a youth foundation', 'https://espn.com/x').confidence, 'low');
+  assert.strictEqual(m('Roman Harper raises eyebrows with Kentucky', 'https://espn.com/x'), null);
+  assert.strictEqual(m('Harper raises prices for brokers', 'https://techcrunch.com/x'), null);
+  assert.strictEqual(m('Harper secures $10M', 'https://techcrunch.com/x').confidence, 'medium');
+  assert.strictEqual(m('Harper lands $10M contract with the Navy', 'https://techcrunch.com/x'), null);
+  assert.strictEqual(m('Harper raises €10M', 'https://techcrunch.com/x').confidence, 'medium');
+  assert.strictEqual(m('Harper raises API prices to £20 per million tokens', 'https://techcrunch.com/x'), null);
+  assert.strictEqual(m('Harper raises $750,000 to expand its team', 'https://techcrunch.com/x').confidence, 'medium');
+  assert.strictEqual(m('Harper gets a $250,000 fine', 'https://techcrunch.com/x'), null);
+  assert.strictEqual(m('Harper launches a new product', 'https://techcrunch.com/x'), null);
+  assert.strictEqual(m('Harperly raises $5M', 'https://techcrunch.com/x'), null);
+});
+
+test('job boards: a board with no postings counts as 0 roles when no board has postings', async () => {
+  const io = { fetchJson: async (url) => (url.startsWith('https://boards-api.greenhouse.io/v1/boards/acme/') ? { jobs: [] } : null) };
+  const j = await L.findJobBoard('Acme', 'acme.ai', io, SCORING.aiCodingTools);
+  assert.deepStrictEqual([j.source, j.slug, j.total, j.engineering], ['Greenhouse', 'acme', 0, 0]);
+});

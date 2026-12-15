@@ -74,8 +74,8 @@ td.company > span { display: flex; align-items: center; justify-content: space-b
 .input-grid { display: grid; grid-template-columns: minmax(200px, 280px) 1fr; gap: 16px; align-items: start; }
 .field { display: grid; gap: 6px; font-size: 13px; }
 .field > span { font-weight: 500; }
-.field input[type="password"], textarea { width: 100%; max-width: 100%; padding: 8px 10px; border: 1px solid var(--border-strong); border-radius: var(--radius); font: 13px var(--mono); background: var(--surface); color: var(--text); transition: border-color 0.15s, box-shadow 0.15s; }
-.field input[type="password"]:focus, textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); outline: none; }
+.field input[type="password"], .field input[type="url"], .field select, textarea { width: 100%; max-width: 100%; padding: 8px 10px; border: 1px solid var(--border-strong); border-radius: var(--radius); font: 13px var(--mono); background: var(--surface); color: var(--text); transition: border-color 0.15s, box-shadow 0.15s; }
+.field input[type="password"]:focus, .field input[type="url"]:focus, .field select:focus, textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); outline: none; }
 .field input[type="password"] { max-width: 420px; }
 textarea { resize: vertical; }
 input[type="file"] { font: 13px var(--font); }
@@ -89,6 +89,13 @@ input:focus-visible, button:focus-visible, .btn:focus-visible, th button:focus-v
 .btn-primary:hover:not(:disabled) { background: var(--primary-action); border-color: var(--primary-action); filter: brightness(0.94); }
 
 .status-box:empty { display: none; }
+.scan-grid { grid-template-columns: repeat(2, minmax(0, 220px)); }
+.scan-actions { align-items: center; gap: 12px; }
+.scan-actions .btn-primary { padding: 9px 22px; font-size: 14px; }
+.scan-actions .hint { margin: 0; }
+.csv-fallback { border-top: 1px solid var(--border); padding-top: 12px; display: grid; gap: 12px; }
+.csv-fallback > summary { cursor: pointer; font-size: 13px; font-weight: 500; color: var(--text-muted); }
+.csv-fallback[open] > summary { margin-bottom: 4px; }
 .status-box { font-size: 13px; }
 .status-box ul { margin: 4px 0 0; padding-left: 18px; color: var(--text-muted); }
 .status-box .err { color: var(--bad); }
@@ -158,6 +165,7 @@ td.empty-row { text-align: center; color: var(--text-muted); padding: 32px; }
 .status small { display: block; color: var(--text-muted); font-size: 12px; }
 
 @media (max-width: 1000px) {
+  .scan-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .summary-bar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .summary-actions { grid-column: 1 / -1; flex-direction: row; justify-content: space-between; align-items: center; padding: 0; }
 }
@@ -165,7 +173,7 @@ td.empty-row { text-align: center; color: var(--text-muted); padding: 32px; }
 @media (max-width: 720px) {
   main { padding: 12px; }
   .topbar { padding: 10px 12px; }
-  .input-grid { grid-template-columns: 1fr; }
+  .input-grid, .scan-grid { grid-template-columns: 1fr; }
   .panel { padding: 14px; }
   .stat-value { font-size: 24px; }
 }
