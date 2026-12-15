@@ -781,6 +781,85 @@ function detectVersions(filename, text) {
     return null;
   }
 
+
+  // ---------- Funding: SEC Form D filings and news stories ----------
+
+  const LEGAL_SUFFIX = /\b(inc|incorporated|llc|l l c|corp|corporation|co|company|ltd|limited|lp|pbc|plc)\b\.?\s*$/;
+  // Investor vehicles named after a company (e.g. "Acme SPV I, a Series of ... LLC") are evidence of a round, but not the company's own filing.
+  const SPV_RE = /\b(a series of|spv|fund|ventures?|capital|partners|holdings|roll ?up vehicles?|investors?|opportunit(y|ies))\b/i;
+
+  // "Acme AI, Inc. (CIK 0001234567)" -> "acme ai"
+  function normalizeEntity(name) {
+    let s = String(name || '').toLowerCase().replace(/\(cik [^)]*\)/g, '').replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, ' ').trim();
+    for (let i = 0; i < 2; i++) s = s.replace(LEGAL_SUFFIX, '').trim();
+    return s;
+  }
+
+  // YC all_locations "San Francisco, CA, USA; New York, NY, USA" -> [{ city: 'san francisco', state: 'ca' }, ...]
+  function placesOf(locations) {
+    return String(locations || '').split(';').map((p) => p.split(',').map((x) => x.trim().toLowerCase())).filter((p) => p[0]).map((p) => ({ city: p[0], state: p[1] || '' }));
+  }
+
+  // Confidence that a Form D search hit (efts.sec.gov _source) is the company's own filing, or null when it isn't about the company.
+  // high: issuer name and city match; medium: name matches and the address is in the same state, or a Delaware registered agent;
+  // low (shown, not scored): name matches but the address is elsewhere, or an investor vehicle named after the company.
+  function matchFormD(src, company, locations) {
+    const issuer = String((src.display_names || [])[0] || '').replace(/\s*\(CIK [^)]*\)\s*$/i, '').trim();
+    const want = normalizeEntity(company);
+    const got = normalizeEntity(issuer);
+    const where = String((src.biz_locations || [])[0] || '');
+    const base = { issuer, where };
+    if (!want || !got) return null;
+    if (got !== want) {
+      return SPV_RE.test(issuer) && got.startsWith(`${want} `)
+        ? { ...base, confidence: 'low', why: 'an investor vehicle named after the company, not its own filing' } : null;
+    }
+    const [city, state] = where.split(',').map((x) => x.trim().toLowerCase());
+    const places = placesOf(locations);
+    if (places.some((p) => p.city === city && (!p.state || p.state === state))) return { ...base, confidence: 'high', why: `name and city (${where}) match` };
+    if (places.some((p) => p.state && p.state === state)) return { ...base, confidence: 'medium', why: `name matches; ${where} is in the same state` };
+    if (state === 'de' && !places.some((p) => p.state === 'de')) return { ...base, confidence: 'medium', why: `name matches; ${where} is a Delaware registered-agent address` };
+    return { ...base, confidence: 'low', why: `name matches, but the filing address ${where || '(none)'} isn't where the company is` };
+  }
+
+  // Amounts and date from a Form D primary_doc.xml.
+  function parseFormD(xml) {
+    const s = String(xml || '');
+    const tag = (t) => { const m = s.match(new RegExp(`<${t}>\\s*([^<]*?)\\s*</${t}>`)); return m ? m[1] : null; };
+    const num = (t) => { const v = Number(tag(t)); return Number.isFinite(v) && v > 0 ? v : null; };
+    const first = s.match(/<dateOfFirstSale>\s*<value>\s*(\d{4}-\d{2}-\d{2})/);
+    return { amountSold: num('totalAmountSold'), amountOffered: num('totalOfferingAmount'), firstSale: first ? first[1] : null, industry: tag('industryGroupType') };
+  }
+
+  // "$12.5M", "$40 million", "$1.2B" in a headline -> dollars.
+  function parseAmount(text) {
+    const m = String(text || '').match(/\$\s?(\d+(?:\.\d+)?)\s?(k|m|mm|mn|million|b|bn|billion)\b/i);
+    if (!m) return null;
+    const unit = m[2].toLowerCase();
+    return Number(m[1]) * (unit === 'k' ? 1e3 : unit.startsWith('b') ? 1e9 : 1e6);
+  }
+
+  const FUNDING_WORDS = /\b(raises?|raised|raising|funding|funded|seed round|pre-seed|series [a-f]|valuation|valued at|unicorn|backed by)\b/i;
+
+  // Confidence that a news story (title, url) reports the company's funding, or null when it doesn't name it with a funding word.
+  // high: the story is on the company's site, or the title also names its domain or YC; medium: the headline opens with
+  // "<Company> raises/secures/..."; low (shown, not scored): the name appears somewhere in a funding headline.
+  function matchNewsStory(story, company, domain) {
+    const title = String(story.title || '');
+    const name = String(company || '').trim();
+    if (!name || !FUNDING_WORDS.test(title)) return null;
+    const esc = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (!new RegExp(`(^|[^A-Za-z0-9])${esc}([^A-Za-z0-9]|$)`, 'i').test(title)) return null;
+    const host = hostOf(domain);
+    const storyHost = hostOf(story.url || '');
+    if (host && (storyHost === host || storyHost.endsWith(`.${host}`))) return { confidence: 'high', why: `published on ${host}` };
+    if ((host && title.toLowerCase().includes(host)) || /\b(YC|Y Combinator)\b/.test(title)) return { confidence: 'high', why: 'headline names the company and YC or its domain' };
+    if (new RegExp(`^${esc}(,? (Inc|AI))?\\s+(raises|raised|secures|lands|closes|announces|gets|nabs|bags|snags)\\b`, 'i').test(title)) {
+      return { confidence: 'medium', why: 'headline opens with the company raising' };
+    }
+    return { confidence: 'low', why: 'name appears in a funding headline; could be another company' };
+  }
+
   // Hiring snapshots: history[key] = [[day, engineeringRoles, newRoles, totalRoles], ...], one per day, oldest first.
   // Compares against the latest snapshot at least minDays old: { since, from, to, change }, or null.
   function hiringTrend(rows, jobs, now, minDays = 7) {
@@ -890,6 +969,12 @@ function detectVersions(filename, text) {
     aiToolMentions,
     summarizeJobs,
     findJobBoard,
+    normalizeEntity,
+    placesOf,
+    matchFormD,
+    parseFormD,
+    parseAmount,
+    matchNewsStory,
     summarizeJobs,
     hiringTrend,
     recordHiringSnapshot,

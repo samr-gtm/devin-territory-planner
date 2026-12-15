@@ -27,6 +27,7 @@ jobs:
         env:
           # Actions' token allows 1,000 GitHub requests an hour; a SCAN_GITHUB_TOKEN secret (personal token, no scopes) allows 5,000.
           GITHUB_TOKEN: ${{ secrets.SCAN_GITHUB_TOKEN || github.token }}
+          SEC_USER_AGENT: devin-territory-planner sam.rechner00@gmail.com
       - name: Commit data and redeploy the site
         env:
           GH_TOKEN: ${{ github.token }}

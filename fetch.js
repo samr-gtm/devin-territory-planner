@@ -21,6 +21,7 @@
    * opts.exactLanguages: false skips the per-repo languages call even with a token (the nightly scan saves quota this way).
    * opts.orgCache: Map-like domain -> GitHub login, or null for "no org"; filled as orgs are looked up.
    * opts.fetch: fetch implementation (tests pass a stub).
+   * opts.funding: { userAgent, formDMonths, newsMonths } turns on the funding check (SEC Form D + news). Node only.
    */
   function createFetcher(opts = {}) {
     const orgCache = opts.orgCache || new Map();
@@ -288,6 +289,84 @@
       return result;
     }
 
+
+    // ---------- Funding (nightly scan only: SEC's API has no CORS and requires a User-Agent with a contact email) ----------
+
+    // SEC fair access: at most 10 requests a second. Spaced at 5 a second.
+    let secNext = 0;
+    async function fetchSec(url, as, signal) {
+      const wait = secNext - Date.now();
+      secNext = Math.max(Date.now(), secNext) + 200;
+      if (wait > 0) await sleep(wait, signal);
+      const res = await fetch(url, { signal, headers: { 'User-Agent': opts.funding.userAgent, Accept: as === 'json' ? 'application/json' : 'application/xml' } });
+      if (res.status === 404) return null;
+      if (!res.ok) throw new Error(`sec.gov returned ${res.status}`);
+      return as === 'json' ? res.json() : res.text();
+    }
+
+    const isoDay = (t) => new Date(t).toISOString().slice(0, 10);
+
+    // Form D filings in the last formDMonths whose issuer is the company (see L.matchFormD for confidence).
+    async function formDFilings(input, signal) {
+      const now = Date.now();
+      const q = new URLSearchParams({ forms: 'D', dateRange: 'custom', startdt: isoDay(now - opts.funding.formDMonths * 30.44 * 864e5), enddt: isoDay(now), entityName: input.company });
+      const d = await fetchSec(`https://efts.sec.gov/LATEST/search-index?${q}`, 'json', signal);
+      const hits = (d && d.hits && d.hits.hits) || [];
+      const events = [];
+      for (const h of hits.slice(0, 10)) {
+        const src = h._source || {};
+        const m = L.matchFormD(src, input.company, input.yc && input.yc.location);
+        if (!m || events.length >= 3) continue;
+        const adsh = src.adsh || String(h._id || '').split(':')[0];
+        const cik = String((src.ciks || [])[0] || '').replace(/^0+/, '');
+        const folder = `https://www.sec.gov/Archives/edgar/data/${cik}/${adsh.replace(/-/g, '')}`;
+        let doc = {};
+        try { doc = L.parseFormD(await fetchSec(`${folder}/primary_doc.xml`, 'text', signal)); } catch (e) { if (e.name === 'AbortError') throw e; }
+        events.push({
+          source: 'SEC Form D', date: doc.firstSale || src.file_date, filed: src.file_date,
+          amount: doc.amountSold || doc.amountOffered || null, amountKind: doc.amountSold ? 'sold' : doc.amountOffered ? 'offered' : null,
+          title: m.issuer, url: `${folder}/${adsh}-index.htm`, confidence: m.confidence, why: m.why,
+        });
+      }
+      return events;
+    }
+
+    // Hacker News stories (Algolia's public API) in the last newsMonths whose title names the company with a funding word.
+    // Google News RSS is not used: news.google.com's robots.txt disallows /rss.
+    async function newsStories(input, signal) {
+      const since = Math.floor((Date.now() - opts.funding.newsMonths * 30.44 * 864e5) / 1000);
+      const q = new URLSearchParams({ query: input.company, tags: 'story', restrictSearchableAttributes: 'title', typoTolerance: 'false', hitsPerPage: '50', numericFilters: `created_at_i>${since}` });
+      const d = await fetchPublic(`https://hn.algolia.com/api/v1/search?${q}`, signal, 'json');
+      const events = [];
+      const seen = new Set();
+      for (const h of (d && d.hits) || []) {
+        const m = L.matchNewsStory(h, input.company, input.domain);
+        const url = h.url || `https://news.ycombinator.com/item?id=${h.objectID}`;
+        if (!m || seen.has(url) || events.length >= 3) continue;
+        seen.add(url);
+        events.push({ source: 'News (via Hacker News)', date: String(h.created_at || '').slice(0, 10), amount: L.parseAmount(h.title), title: h.title, url, confidence: m.confidence, why: m.why });
+      }
+      return events;
+    }
+
+    async function addFunding(result, input, signal, progress) {
+      if (!opts.funding || !input.company) return result;
+      progress('Checking funding');
+      const funding = { events: [], checked: [], errors: [], fetchedAt: new Date().toISOString() };
+      for (const [label, fn] of [['SEC Form D', formDFilings], ['Hacker News', newsStories]]) {
+        try {
+          funding.events.push(...await fn(input, signal));
+          funding.checked.push(label);
+        } catch (e) {
+          if (e.name === 'AbortError') throw e;
+          funding.errors.push(`${label}: ${e.message}`);
+        }
+      }
+      funding.events.sort((a, b) => String(b.date).localeCompare(String(a.date)));
+      result.funding = funding;
+      return result;
+    }
+
     async function fetchAccount(input, token, signal, progress) {
       if (!input.domain) return addJobs(await fetchSignals(input.github_org, token, signal, progress), input, signal, progress);
       let org = input.github_org;
@@ -299,7 +378,7 @@
         orgCache.set(input.domain, org);
       }
       const result = org ? await fetchSignals(org, token, signal, progress) : noGithubSignals(input);
-      return addJobs(result, input, signal, progress);
+      return addFunding(await addJobs(result, input, signal, progress), input, signal, progress);
     }
 
     // GitHub signals for a company with no matching org: all neutral, so it is scored on YC and job-board signals alone.
@@ -333,7 +412,8 @@
       return null;
     }
 
-    return { request, fetchSignals, fetchAccount, findGithubOrg, noGithubSignals, orgCache };
+    const fetchFunding = (input, signal) => addFunding({}, input, signal, () => {}).then((r) => r.funding || null);
+    return { request, fetchSignals, fetchAccount, findGithubOrg, noGithubSignals, fetchFunding, orgCache };
   }
 
   return { createFetcher };

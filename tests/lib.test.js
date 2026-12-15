@@ -407,3 +407,37 @@ test('hiring snapshots: one per day, trend against the latest one at least a wee
   assert.deepStrictEqual(h.k, [['2026-12-01', 4, null, 6], ['2026-12-05', 6, 2, 8]]);
   assert.deepStrictEqual(L.recordHiringSnapshot(h, 'k', { engineering: 9, total: 12 }, day('2026-12-13')), { since: '2026-12-05', from: 6, to: 9, change: 3 });
 });
+
+test('Form D matching: name plus city is high, Delaware agent is medium, elsewhere or an SPV is low, other names are ignored', () => {
+  const loc = 'San Francisco, CA, USA';
+  const hit = (name, where) => ({ display_names: [`${name}  (CIK 0001234567)`], biz_locations: [where] });
+  assert.strictEqual(L.normalizeEntity('Acme AI, Inc. (CIK 0001)'), 'acme ai');
+  assert.strictEqual(L.matchFormD(hit('ACME AI, INC.', 'San Francisco, CA'), 'Acme AI', loc).confidence, 'high');
+  assert.strictEqual(L.matchFormD(hit('Acme AI Inc', 'Wilmington, DE'), 'Acme AI', loc).confidence, 'medium');
+  assert.strictEqual(L.matchFormD(hit('Acme AI Inc', 'Los Angeles, CA'), 'Acme AI', loc).confidence, 'medium');
+  assert.strictEqual(L.matchFormD(hit('Acme AI LLC', 'Austin, TX'), 'Acme AI', loc).confidence, 'low');
+  assert.strictEqual(L.matchFormD(hit('Acme AI SPV I, a Series of CGF2026 LLC', 'Claymont, DE'), 'Acme AI', loc).confidence, 'low');
+  assert.strictEqual(L.matchFormD(hit('Acme Robotics Inc', 'San Francisco, CA'), 'Acme AI', loc), null);
+  // A fund that only mentions the name (here as a series label) is ignored.
+  assert.strictEqual(L.matchFormD(hit('Nucleation Capital, LP - Acme AI', 'Claymont, DE'), 'Acme AI', loc), null);
+});
+
+test('parseFormD and parseAmount read amounts and dates', () => {
+  const xml = '<offeringData><industryGroup><industryGroupType>Other Technology</industryGroupType></industryGroup><typesOfSecuritiesOffered/>'
+    + '<dateOfFirstSale><value>2026-10-30</value></dateOfFirstSale><offeringSalesAmounts><totalOfferingAmount>5000000</totalOfferingAmount>'
+    + '<totalAmountSold>4200000</totalAmountSold></offeringSalesAmounts></offeringData>';
+  assert.deepStrictEqual(L.parseFormD(xml), { amountSold: 4200000, amountOffered: 5000000, firstSale: '2026-10-30', industry: 'Other Technology' });
+  assert.strictEqual(L.parseAmount('Acme raises $12.5M seed'), 12.5e6);
+  assert.strictEqual(L.parseAmount('Acme valued at $3.2B'), 3.2e9);
+  assert.strictEqual(L.parseAmount('Acme raises 40 million'), null);
+});
+
+test('news matching: own site or YC is high, "<Company> raises" is medium, a passing mention is low', () => {
+  const m = (title, url, name = 'Harper') => L.matchNewsStory({ title, url }, name, 'harper.co');
+  assert.strictEqual(m('Harper raises $47M', 'https://harper.co/blog/series-a').confidence, 'high');
+  assert.strictEqual(m('Harper (YC W25) raises $47M Series A', 'https://techcrunch.com/x').confidence, 'high');
+  assert.strictEqual(m('Harper raises $47M for AI insurance brokerage', 'https://techcrunch.com/x').confidence, 'medium');
+  assert.strictEqual(m('Roman Harper raises eyebrows with Kentucky', 'https://espn.com/x').confidence, 'low');
+  assert.strictEqual(m('Harper launches a new product', 'https://techcrunch.com/x'), null);
+  assert.strictEqual(m('Harperly raises $5M', 'https://techcrunch.com/x'), null);
+});

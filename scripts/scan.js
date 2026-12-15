@@ -5,7 +5,9 @@
  * job-board snapshots (engineering roles, new roles, total) to data/hiring-history.json.
  *
  * Each run refreshes the pool companies with no result or the oldest one, until the GitHub rate limit or time budget runs out.
- * Env: GITHUB_TOKEN (optional; Actions' token allows 1,000 requests/hour), SCAN_POOL, SCAN_MIN_TEAM, SCAN_MAX_MINUTES.
+ * Each company also gets a funding check: SEC Form D filings (last 12 months) and Hacker News funding stories (last 6 months).
+ * Env: GITHUB_TOKEN (optional; Actions' token allows 1,000 requests/hour), SCAN_POOL, SCAN_MIN_TEAM, SCAN_MAX_MINUTES,
+ * SEC_USER_AGENT (SEC fair access requires a User-Agent with a contact email).
  */
 'use strict';
 const fs = require('fs');
@@ -27,6 +29,8 @@ const REFRESH_HOURS = 20;
 // Stop starting companies when fewer GitHub core requests than this are left.
 const RESERVE = 15;
 const WORKERS = 3;
+const SEC_USER_AGENT = process.env.SEC_USER_AGENT || 'devin-territory-planner sam.rechner00@gmail.com';
+const FUNDING = { userAgent: SEC_USER_AGENT, formDMonths: 12, newsMonths: 6 };
 
 const key = (c) => `domain:${c.domain}`;
 const { noGithubSignals } = createFetcher();
@@ -82,7 +86,7 @@ async function main() {
   const orgCache = new Map(Object.entries((prev.version === 1 && prev.orgs) || {}));
   const hiring = readJson(HIRING, {});
   const rate = {};
-  const F = createFetcher({ onRate: (resource, info) => { rate[resource] = info; }, exactLanguages: false, orgCache });
+  const F = createFetcher({ onRate: (resource, info) => { rate[resource] = info; }, exactLanguages: false, orgCache, funding: FUNDING });
 
   const companies = L.ycDirectory(await downloadYc());
   const ycFetchedAt = new Date().toISOString();

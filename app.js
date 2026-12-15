@@ -199,7 +199,11 @@
               scheduleRender();
             }).then((res) => recordHiring(key, res)));
           }
-          state.cache.set(key, await inflight.get(key));
+          const fresh = await inflight.get(key);
+          // Funding comes only from the nightly scan (SEC blocks browser calls), so a live Rescan keeps the last funding check.
+          const prevFunding = state.cache.get(key) && state.cache.get(key).funding;
+          if (fresh && !fresh.funding && prevFunding) fresh.funding = prevFunding;
+          state.cache.set(key, fresh);
           saveStoredResults();
         }
         row.result = state.cache.get(key);
@@ -758,6 +762,11 @@
         ['Newest engineering roles', (jobs.roles || []).slice(0, 5), (x) => (x.postedAt ? `posted ${String(x.postedAt).slice(0, 10)}` : '')],
       ].forEach(([label, items, note]) => { if (items && items.length) inner.append(jobLinks(`${label} (${jobs.source})`, items, note)); });
     }
+    const funding = r(row).funding;
+    if (funding && funding.events.length) {
+      inner.append(jobLinks('Funding found (SEC Form D, last 12 months; news, last 6 months)', funding.events,
+        (x) => [x.date, x.amount ? `${x.amountKind ? `${x.amountKind} ` : ''}$${x.amount.toLocaleString('en-US')}` : '', x.source, `${x.confidence} confidence${x.confidence === 'low' ? ', not scored' : ''}`].filter(Boolean).join(', ')));
+    }
     const grid = document.createElement('div');
     grid.className = 'why-grid';
     ['Fit', 'Timing'].forEach((kind) => {
@@ -878,7 +887,7 @@
   function exportCSV() {
     updateScores();
     const header = ['company', 'github_org', 'tier', 'fit', 'timing', 'play', 'pitch', 'tech_debt_score', 'outreach_draft',
-      'domain', 'team_size', 'yc_batch', 'yc_stage', 'yc_hiring', 'open_eng_roles', 'new_eng_roles_30d', 'hiring_trend', 'hiring_focus_roles', 'ai_tool_job_posts', 'job_board', 'ai_coding_tools', 'existing_devin_user',
+      'domain', 'team_size', 'yc_batch', 'yc_stage', 'yc_hiring', 'funding_events', 'open_eng_roles', 'new_eng_roles_30d', 'hiring_trend', 'hiring_focus_roles', 'ai_tool_job_posts', 'job_board', 'ai_coding_tools', 'existing_devin_user',
       'eng_headcount', 'hiring_engineers', 'recent_funding', 'public_repos',
       'active_repos_90d', 'open_issues', 'open_issues_note', 'outdated_deps_share', 'deps_checked', 'eol_findings', 'stars', 'top_languages', 'languages_method', 'status', 'notes'];
     header.push('fit_reasons', 'timing_reasons');
@@ -896,6 +905,7 @@
         row.score ? row.score.play : '', row.score ? row.score.pitch : '',
         row.score.techDebtScore, row.score.outreachDraft,
         row.input.domain || '', y.teamSize ?? '', y.batch || '', y.stage || '', row.input.yc ? (y.isHiring ? 'Y' : 'N') : '',
+        (res.funding ? res.funding.events : []).map((x) => `${x.date} ${x.amount ? `$${x.amount} ` : ''}${x.source} (${x.confidence}): ${x.title} ${x.url}`).join('; '),
         jobsOk ? res.jobs.engineering : '', jobsOk && res.jobs.datedEngineering ? res.jobs.recentEngineering : '',
         jobsOk && res.jobs.trend ? `${res.jobs.trend.from} -> ${res.jobs.trend.to} since ${res.jobs.trend.since}` : '',
         jobsOk ? (res.jobs.focusRoles || []).map((x) => `${x.focus}: ${x.title} ${x.url}`.trim()).join('; ') : '',

@@ -111,7 +111,10 @@ const SCORING_CONFIG = {
     hiring: { points: 3, ycHiringFlag: 1, fullAtRolesPerPerson: 0.15, fullAtRolesPerEngineer: 0.15, fullAtRoles: 10, focusRoles: 0.5 },
     // Scan (YC) rows: the batch's Demo Day stands in for the seed round. Full points within fullWithinMonths, fading to 0 at zeroAfterMonths.
     // recent_funding = Y earns full points.
-    funding: { points: 3, fullWithinMonths: 12, zeroAfterMonths: 36 },
+    // events: funding found by the nightly scan (SEC Form D filings, last 12 months; news stories, last 6 months). Full points
+    // within fullWithinDays of the round, fading to 0 at zeroAfterDays, times the match confidence (low-confidence matches are shown, not scored).
+    // The higher of the YC batch and the best event counts.
+    funding: { points: 3, fullWithinMonths: 12, zeroAfterMonths: 36, events: { fullWithinDays: 90, zeroAfterDays: 365, confidence: { high: 1, medium: 0.5, low: 0 } } },
     // Scan (YC) rows: an estimate of growth, team size ÷ years since the batch (at least minYears), full at fullAtPeoplePerYear.
     headcountGrowth: { points: 2, fullAtPeoplePerYear: 25, minYears: 0.5 },
     activity: {
@@ -373,6 +376,17 @@ const SCORING_CONFIG = {
 
   const MONTH_MS = 30.44 * 86400000;
 
+  // "$4.2M"
+  function money(n) {
+    return n >= 1e9 ? `$${fmt(n / 1e9)}B` : n >= 1e6 ? `$${fmt(n / 1e6)}M` : `$${fmt(n / 1e3)}K`;
+  }
+
+  // "SEC Form D: Acme, Inc. sold $4.2M, 2026-11-10 (medium confidence: name matches; ...)"
+  function fundingEvent(e) {
+    const amount = e.amount ? ` ${e.amountKind ? `${e.amountKind} ` : ''}${money(e.amount)}` : '';
+    return `${e.source}: ${e.title}${amount}, ${e.date} (${e.confidence} confidence: ${e.why})`;
+  }
+
   // ", 3 posted in the last 30 days" when the board gives posting dates.
   function newRoles(jobs) {
     return jobs.datedEngineering ? `, ${fmt(jobs.recentEngineering)} posted in the last ${jobs.newRoleDays || 30} days` : '';
@@ -434,21 +448,45 @@ const SCORING_CONFIG = {
 
     // Funding
     const F = t.funding;
+    const E = F.events;
     let funding = 0;
     const roundAt = Date.parse(yc.batchDate || '');
+    const events = (result.funding && result.funding.events) || [];
+    let best = null;
+    for (const e of events) {
+      const w = E.confidence[e.confidence] || 0;
+      const days = Math.max(0, (now - Date.parse(e.date)) / 86400000);
+      if (!Number.isFinite(days)) continue;
+      if (!w) { note('Funding', `possible match, not scored: ${fundingEvent(e)}`); continue; }
+      const v = w * (days <= E.fullWithinDays ? 1 : clamp01((E.zeroAfterDays - days) / (E.zeroAfterDays - E.fullWithinDays)));
+      if (!best || v > best.v) best = { e, v, days };
+    }
+    const ycValue = Number.isFinite(roundAt) ? (() => {
+      const months = Math.max(0, (now - roundAt) / MONTH_MS);
+      return months <= F.fullWithinMonths ? 1 : clamp01((F.zeroAfterMonths - months) / (F.zeroAfterMonths - F.fullWithinMonths));
+    })() : null;
+    const eventDetail = (b) => `${fundingEvent(b.e)}, ${Math.round(b.days)} days ago (full within ${E.fullWithinDays}, 0 after ${E.zeroAfterDays})`;
     if (input.recent_funding === 'Y') {
       funding = add('Funding', F.points, F.points, 'recent_funding = Y');
-    } else if (Number.isFinite(roundAt)) {
+    } else if (best && (ycValue === null || best.v >= ycValue)) {
+      facts.fundingMonths = best.days / 30.44;
+      facts.fundingStage = best.e.amount ? `raised ${money(best.e.amount)}` : 'raised';
+      facts.fundingUpcoming = false;
+      funding = add('Funding', F.points * best.v, F.points, eventDetail(best));
+    } else if (ycValue !== null) {
       const months = Math.max(0, (now - roundAt) / MONTH_MS);
-      const value = months <= F.fullWithinMonths ? 1 : clamp01((F.zeroAfterMonths - months) / (F.zeroAfterMonths - F.fullWithinMonths));
       facts.fundingMonths = months;
       facts.fundingStage = `YC ${yc.batch}`;
       facts.fundingUpcoming = roundAt > now;
-      funding = add('Funding', F.points * value, F.points, roundAt > now
+      funding = add('Funding', F.points * ycValue, F.points, roundAt > now
         ? `YC ${yc.batch}, the current batch: seed round expected at Demo Day`
         : `YC ${yc.batch} Demo Day ${Math.round(months)} months ago, treated as the seed round (full within ${F.fullWithinMonths}, 0 after ${F.zeroAfterMonths})`);
+      if (best) note('Funding', `also found, scored lower than the batch: ${eventDetail(best)}`);
     } else {
       add('Funding', 0, F.points, `recent_funding ${input.recent_funding ? '= N' : 'blank'}${input.yc ? '; no YC batch date' : ''}`);
+    }
+    if (result.funding && !events.length && input.yc) {
+      note('Funding', `no Form D filing or funding news found${result.funding.errors.length ? ` (${result.funding.errors.join('; ')})` : ''}`);
     }
 
     // Headcount growth

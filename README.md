@@ -43,6 +43,25 @@ From the job board's public postings API:
 
 **Limits:** slugs are guesses, so a company on another board (Workable, its own careers page) shows as "no board". A different employer using the same slug would be matched; the board and slug shown on each row make that visible.
 
+### Funding signal
+
+Checked by the nightly scan only. SEC's API doesn't allow browser calls and needs a User-Agent with a contact email, so a live Rescan keeps the nightly funding result.
+
+- **SEC Form D filings, last 12 months:** EDGAR full-text search by company name (`efts.sec.gov`), then each filing's `primary_doc.xml` for the amount sold (or offered) and the date of first sale. Requests carry the `SEC_USER_AGENT` User-Agent (`devin-territory-planner sam.rechner00@gmail.com`) and are spaced at 5 a second, under SEC's fair-access limit of 10.
+- **News, last 6 months:** Hacker News stories from Algolia's public API whose title names the company with a funding word (raises, funding, Series A, valued at…). Google News RSS isn't used because news.google.com's robots.txt disallows `/rss`.
+- **Recorded per event:** date, amount when given, source link, match confidence and why. Shown in "Why this score" and exported as `funding_events`.
+- **Score:** `funding.events` in `SCORING_CONFIG`. Full points for a round within 90 days, fading to 0 at 365 days, times the confidence (high 1, medium 0.5, low 0). Scan rows take the higher of this and the YC batch.
+
+**Name collisions:** matches are graded instead of guessed.
+
+| Confidence | Form D | News |
+| --- | --- | --- |
+| High | Issuer name (minus Inc, LLC…) equals the company name and the filing city is one of its YC locations | Story is on the company's domain, or the headline names its domain or YC |
+| Medium (half points) | Same name, and the address is in the same state or is a Delaware registered agent | Headline opens with "<Company> raises/secures/closes…" |
+| Low (shown, not scored) | Same name elsewhere, or an investor vehicle named after the company ("Acme SPV I, a Series of…"), which hints at a round but isn't the company's filing | Name appears somewhere in a funding headline |
+
+**Limits:** Form D is filed under the legal name, which often differs from the brand ("9 Mothers" may file as something else), so many rounds are missed. Not every round files a Form D, and HN covers only stories someone posted there.
+
 ### CSV fallback
 
 Click **Use a CSV instead** to upload or paste a CSV, as before (see [Input](#input)). CSV rows get the new AI coding tool signal from their GitHub org. Hiring and funding come from the CSV's Y/N columns, and team size, batch and growth are only available through Scan.

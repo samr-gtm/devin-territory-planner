@@ -327,3 +327,17 @@ test('focus roles add Hiring within its cap, and new roles and the hiring trend 
   const capped = S.scoreAccount(input({ hiring_engineers: 'Y' }), result({ jobs }));
   assert.strictEqual(capped.reasons.filter((r) => r.group === 'Hiring' && r.points !== null).reduce((n, r) => n + r.points, 0), 3);
 });
+
+test('funding events: recent high-confidence rounds score highest, medium counts half, low is shown only', () => {
+  const ev = (days, confidence, extra = {}) => ({ source: 'SEC Form D', date: new Date(NOW - days * 864e5).toISOString().slice(0, 10), amount: 4.2e6, amountKind: 'sold', title: 'Acme AI, Inc.', url: 'https://www.sec.gov/x', confidence, why: 'test', ...extra });
+  const old = { batch: 'Winter 2022', batchDate: '2022-03-22' };
+  const pts = (events) => S.scoreAccount(ycInput(old), result({ funding: { events, checked: [], errors: [] } }), undefined, NOW).reasons.find((r) => r.group === 'Funding' && r.points !== null);
+  assert.strictEqual(pts([ev(30, 'high')]).points, 3);
+  assert.match(pts([ev(30, 'high')]).detail, /^SEC Form D: Acme AI, Inc\. sold \$4\.2M, .* \(high confidence: test\), 30 days ago/);
+  assert.ok(Math.abs(pts([ev(227.5, 'high')]).points - 1.5) < 0.01);
+  assert.strictEqual(pts([ev(30, 'medium')]).points, 1.5);
+  assert.strictEqual(pts([ev(400, 'high')]).points, 0);
+  const low = S.scoreAccount(ycInput(old), result({ funding: { events: [ev(10, 'low')], checked: [], errors: [] } }), undefined, NOW);
+  assert.ok(low.reasons.some((r) => r.group === 'Funding' && r.points === null && /^possible match, not scored/.test(r.detail)));
+  assert.strictEqual(low.reasons.find((r) => r.group === 'Funding' && r.points !== null).points, 0);
+});
