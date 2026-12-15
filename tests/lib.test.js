@@ -434,6 +434,7 @@ test('parseFormD and parseAmount read amounts and dates', () => {
   assert.strictEqual(L.parseAmount('Acme raises $3M at a $12,000,000 valuation'), 3e6);
   assert.strictEqual(L.parseAmount('Acme becomes a unicorn, now valued at $3.2B'), null);
   assert.strictEqual(L.parseAmount('Acme hits $1B valuation after raising $50M'), 5e7);
+  assert.strictEqual(L.parseAmount('Acme closes Series A at a $10M total'), 1e7);
 });
 
 test('news matching: own site or YC is high, "<Company> raises" is medium, a passing mention is low', () => {

@@ -837,14 +837,14 @@ function detectVersions(filename, text) {
 
   // "$12.5M", "$40 million", "$1.2B" in a headline -> dollars.
   function parseAmount(text) {
-    // The round is the first dollar amount that isn't a valuation ("valued at $3.2B", "at a $12M valuation").
+    // The round is the first dollar amount that isn't a valuation ("valued at $3.2B", "a $12M valuation").
     const s = String(text || '');
     const re = /\$\s?(?:(\d{1,3}(?:,\d{3})+)|(\d+(?:\.\d+)?)\s?(k|m|mm|mn|million|b|bn|billion)\b)/gi;
     let m;
     while ((m = re.exec(s))) {
       const before = s.slice(0, m.index);
       const after = s.slice(m.index + m[0].length);
-      if (!/(valued at|valuation of|at an?)\s*$/i.test(before) && !/^\s*(?:post-money |pre-money )?valuation/i.test(after)) break;
+      if (!/(valued at|valuation of)\s*$/i.test(before) && !/^\s*(?:post-money |pre-money )?valuation/i.test(after)) break;
     }
     if (!m) return null;
     if (m[1]) return Number(m[1].replace(/,/g, ''));
