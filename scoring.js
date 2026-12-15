@@ -437,7 +437,7 @@ const SCORING_CONFIG = {
         const kinds = [...new Set(focus.map((f) => f.focus))];
         const before = hiring;
         hiring = Math.min(hiring + H.focusRoles, H.points);
-        add('Hiring', hiring - before, H.focusRoles, `hiring for ${kinds.join(' and ').toLowerCase()}: ${focus.slice(0, 2).map((f) => f.title).join('; ')}${hiring - before < H.focusRoles ? ' (Hiring already near its cap)' : ''}`);
+        add('Hiring', hiring - before, H.focusRoles, `hiring for ${kinds.join(' and ').toLowerCase()}: ${focus.slice(0, 2).map((f) => f.title).join('; ')}${hiring - before < H.focusRoles ? ` (Hiring ${hiring - before > 0 ? 'reached' : 'was already at'} its ${fmt(H.points)}-point cap)` : ''}`);
       }
       if (jobs.trend) {
         const t = jobs.trend;
