@@ -843,11 +843,12 @@ function detectVersions(filename, text) {
     return Number(m[1]) * (unit === 'k' ? 1e3 : unit.startsWith('b') ? 1e9 : 1e6);
   }
 
-  // A funding headline names a round or valuation, or pairs a raise verb with a dollar amount ("raises prices" doesn't count).
+  // A funding headline names a round or valuation, or pairs a raise verb with a $, € or £ amount ("raises prices" doesn't count).
+  // Only dollar amounts are recorded (parseAmount).
   const ROUND_WORDS = /\b(funding|seed round|pre-seed|series [a-f]|valuation|valued at|unicorn)\b/i;
   const RAISE_VERB = /\b(raises?|raised|raising|secures?|secured|lands|closes|nabs|bags|snags|gets)\b/i;
   const NOT_FUNDING = /\b(contracts?|deals?|orders?|awards?|revenue|ARR|sales|customers?)\b/i;
-  const isFundingHeadline = (t) => ROUND_WORDS.test(t) || (RAISE_VERB.test(t) && /\$\s?\d/.test(t) && !NOT_FUNDING.test(t));
+  const isFundingHeadline = (t) => ROUND_WORDS.test(t) || (RAISE_VERB.test(t) && /[$€£]\s?\d/.test(t) && !NOT_FUNDING.test(t));
 
   // Confidence that a news story (title, url) reports the company's funding, or null when it doesn't name it with a funding word.
   // high: the story is on the company's site, or the title also names its domain or YC; medium: the headline opens with
