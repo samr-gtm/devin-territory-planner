@@ -885,7 +885,7 @@
     else els.fetch.textContent = 'Fetch GitHub signals';
     els.stop.hidden = !state.running;
     els.clearCache.disabled = state.running || (!state.cache.size && !hasDiscovery());
-    els.exportBtn.disabled = state.running || !state.rows.some((r) => r.result);
+    els.exportBtn.disabled = state.running || !state.rows.some((r) => r.result || r.input.yc);
     els.sample.disabled = state.running;
     els.scan.disabled = state.running || state.discovering;
     els.file.disabled = state.running;
