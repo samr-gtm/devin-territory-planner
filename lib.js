@@ -849,7 +849,7 @@ function detectVersions(filename, text) {
   // Only dollar amounts are recorded (parseAmount).
   const ROUND_WORDS = /\b(funding|seed round|pre-seed|series [a-f]|valuation|valued at|unicorn)\b/i;
   const RAISE_VERB = /\b(raises?|raised|raising|secures?|secured|lands|closes|nabs|bags|snags|gets)\b/i;
-  const NOT_FUNDING = /\b(contracts?|deals?|orders?|awards?|revenue|ARR|sales|customers?|prices?|pricing|fees?)\b/i;
+  const NOT_FUNDING = /\b(contracts?|deals?|orders?|awards?|revenue|ARR|sales|customers?|prices?|pricing|fees?|fines?|penalt(?:y|ies)|settlements?|lawsuits?)\b/i;
   const ROUND_AMOUNT = /[$€£]\s?(\d+(?:\.\d+)?\s?(k|m|mm|mn|million|b|bn|billion)\b|\d{1,3}(,\d{3})+)/i;
   const isFundingHeadline = (t) => ROUND_WORDS.test(t) || (RAISE_VERB.test(t) && ROUND_AMOUNT.test(t) && !NOT_FUNDING.test(t));
 

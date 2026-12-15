@@ -447,6 +447,7 @@ test('news matching: own site or YC is high, "<Company> raises" is medium, a pas
   assert.strictEqual(m('Harper raises €10M', 'https://techcrunch.com/x').confidence, 'medium');
   assert.strictEqual(m('Harper raises API prices to £20 per million tokens', 'https://techcrunch.com/x'), null);
   assert.strictEqual(m('Harper raises $750,000 to expand its team', 'https://techcrunch.com/x').confidence, 'medium');
+  assert.strictEqual(m('Harper gets a $250,000 fine', 'https://techcrunch.com/x'), null);
   assert.strictEqual(m('Harper launches a new product', 'https://techcrunch.com/x'), null);
   assert.strictEqual(m('Harperly raises $5M', 'https://techcrunch.com/x'), null);
 });
