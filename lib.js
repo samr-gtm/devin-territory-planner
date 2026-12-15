@@ -844,7 +844,7 @@ function detectVersions(filename, text) {
     while ((m = re.exec(s))) {
       const before = s.slice(0, m.index);
       const after = s.slice(m.index + m[0].length);
-      if (!/(valued at|valuation of)\s*$/i.test(before) && !/^\s*(?:[a-z-]+ )?valuation/i.test(after)) break;
+      if (!/(valued at|valuation of)\s*$/i.test(before) && !/^\s*(?:implied |post-money |pre-money )?valuation/i.test(after)) break;
     }
     if (!m) return null;
     if (m[1]) return Number(m[1].replace(/,/g, ''));
