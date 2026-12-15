@@ -837,12 +837,12 @@ function detectVersions(filename, text) {
 
   // "$12.5M", "$40 million", "$1.2B" in a headline -> dollars.
   function parseAmount(text) {
-    const full = String(text || '').match(/\$\s?(\d{1,3}(?:,\d{3})+)/);
-    if (full) return Number(full[1].replace(/,/g, ''));
-    const m = String(text || '').match(/\$\s?(\d+(?:\.\d+)?)\s?(k|m|mm|mn|million|b|bn|billion)\b/i);
+    // The first dollar amount in a headline is the round; a later one is usually the valuation.
+    const m = String(text || '').match(/\$\s?(?:(\d{1,3}(?:,\d{3})+)|(\d+(?:\.\d+)?)\s?(k|m|mm|mn|million|b|bn|billion)\b)/i);
     if (!m) return null;
-    const unit = m[2].toLowerCase();
-    return Number(m[1]) * (unit === 'k' ? 1e3 : unit.startsWith('b') ? 1e9 : 1e6);
+    if (m[1]) return Number(m[1].replace(/,/g, ''));
+    const unit = m[3].toLowerCase();
+    return Number(m[2]) * (unit === 'k' ? 1e3 : unit.startsWith('b') ? 1e9 : 1e6);
   }
 
   // A funding headline names a round or valuation, or pairs a raise verb with a $, € or £ amount in K/M/B ("raises prices" doesn't count).
