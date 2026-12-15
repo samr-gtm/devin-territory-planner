@@ -171,8 +171,13 @@
     const token = els.token.value.trim();
     const targets = Array.isArray(only) ? only : state.rows.filter((r) => needsFetch(r, token));
     if (!targets.length) return;
+    // Funding comes only from the nightly scan (SEC blocks browser calls), so a live Rescan keeps the last funding check.
+    const priorFunding = new Map();
     targets.forEach((r) => {
-      if (Array.isArray(only) || (token && r.result && !r.result.languagesExact)) state.cache.delete(rowKey(r.input));
+      const key = rowKey(r.input);
+      const prior = (state.cache.get(key) || r.result || {}).funding;
+      if (prior) priorFunding.set(key, prior);
+      if (Array.isArray(only) || (token && r.result && !r.result.languagesExact)) state.cache.delete(key);
     });
 
     state.running = true;
@@ -200,9 +205,7 @@
             }).then((res) => recordHiring(key, res)));
           }
           const fresh = await inflight.get(key);
-          // Funding comes only from the nightly scan (SEC blocks browser calls), so a live Rescan keeps the last funding check.
-          const prevFunding = state.cache.get(key) && state.cache.get(key).funding;
-          if (fresh && !fresh.funding && prevFunding) fresh.funding = prevFunding;
+          if (fresh && !fresh.funding && priorFunding.has(key)) fresh.funding = priorFunding.get(key);
           state.cache.set(key, fresh);
           saveStoredResults();
         }
