@@ -470,7 +470,7 @@ const SCORING_CONFIG = {
       funding = add('Funding', F.points, F.points, 'recent_funding = Y');
     } else if (best && (ycValue === null || best.v >= ycValue)) {
       facts.fundingMonths = best.days / 30.44;
-      facts.fundingStage = best.e.amount ? `raised ${money(best.e.amount)}` : 'raised';
+      facts.fundingStage = best.e.amountKind === 'offered' ? `filed a ${money(best.e.amount)} offering` : best.e.amount ? `raised ${money(best.e.amount)}` : 'raised';
       facts.fundingUpcoming = false;
       funding = add('Funding', F.points * best.v, F.points, eventDetail(best));
     } else if (ycValue !== null) {
