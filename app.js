@@ -62,7 +62,8 @@
     return {
       get: (domain) => (fresh(entries[domain]) ? entries[domain].login : undefined),
       set: (domain, login) => { entries[domain] = { login, at: Date.now() }; save(); },
-      seed: (map) => { Object.entries(map).forEach(([d, login]) => { if (!fresh(entries[d])) entries[d] = { login, at: Date.now() }; }); save(); },
+      // The nightly match wins over an expired entry, and over a local "no org" when it found one.
+      seed: (map) => { Object.entries(map).forEach(([d, login]) => { if (!fresh(entries[d]) || (login && !entries[d].login)) entries[d] = { login, at: Date.now() }; }); save(); },
       clear: () => { entries = {}; try { localStorage.removeItem(ORGS_CACHE_KEY); } catch (e) { /* storage disabled */ } },
     };
   }
