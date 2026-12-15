@@ -437,7 +437,10 @@ test('news matching: own site or YC is high, "<Company> raises" is medium, a pas
   assert.strictEqual(m('Harper raises $47M', 'https://harper.co/blog/series-a').confidence, 'high');
   assert.strictEqual(m('Harper (YC W25) raises $47M Series A', 'https://techcrunch.com/x').confidence, 'high');
   assert.strictEqual(m('Harper raises $47M for AI insurance brokerage', 'https://techcrunch.com/x').confidence, 'medium');
-  assert.strictEqual(m('Roman Harper raises eyebrows with Kentucky', 'https://espn.com/x').confidence, 'low');
+  assert.strictEqual(m('Roman Harper raises $2M for a youth foundation', 'https://espn.com/x').confidence, 'low');
+  assert.strictEqual(m('Roman Harper raises eyebrows with Kentucky', 'https://espn.com/x'), null);
+  assert.strictEqual(m('Harper raises prices for brokers', 'https://techcrunch.com/x'), null);
+  assert.strictEqual(m('Harper secures $10M', 'https://techcrunch.com/x').confidence, 'medium');
   assert.strictEqual(m('Harper launches a new product', 'https://techcrunch.com/x'), null);
   assert.strictEqual(m('Harperly raises $5M', 'https://techcrunch.com/x'), null);
 });
