@@ -837,8 +837,15 @@ function detectVersions(filename, text) {
 
   // "$12.5M", "$40 million", "$1.2B" in a headline -> dollars.
   function parseAmount(text) {
-    // The first dollar amount in a headline is the round; a later one is usually the valuation.
-    const m = String(text || '').match(/\$\s?(?:(\d{1,3}(?:,\d{3})+)|(\d+(?:\.\d+)?)\s?(k|m|mm|mn|million|b|bn|billion)\b)/i);
+    // The round is the first dollar amount that isn't a valuation ("valued at $3.2B", "a $12M valuation").
+    const s = String(text || '');
+    const re = /\$\s?(?:(\d{1,3}(?:,\d{3})+)|(\d+(?:\.\d+)?)\s?(k|m|mm|mn|million|b|bn|billion)\b)/gi;
+    let m;
+    while ((m = re.exec(s))) {
+      const before = s.slice(0, m.index);
+      const after = s.slice(m.index + m[0].length);
+      if (!/(valued at|valuation of)\s*$/i.test(before) && !/^\s*(?:(?!(?:as|and|while|with|after|amid|on|at|in|for|to)\s)[a-z-]+\s+)?valuation/i.test(after)) break;
+    }
     if (!m) return null;
     if (m[1]) return Number(m[1].replace(/,/g, ''));
     const unit = m[3].toLowerCase();
